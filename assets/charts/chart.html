@@ -1,0 +1,44 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"
+    />
+    <style>
+      html,
+      body,
+      #chart {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        background: transparent;
+        overflow: hidden;
+        font-family: 'Noto Sans Khmer', 'Khmer OS Siemreap', -apple-system,
+          BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      }
+    </style>
+    <script src="echarts.min.js"></script>
+  </head>
+  <body>
+    <div id="chart"></div>
+    <script>
+      const container = document.getElementById('chart');
+      const chart = echarts.init(container, null, { renderer: 'svg' });
+      window.renderChart = (option) => {
+        try {
+          const parsed =
+            typeof option === 'string' ? JSON.parse(option) : option;
+          chart.clear();
+          chart.setOption(parsed, true);
+          chart.resize();
+        } catch (err) {
+          console.error('ECharts render error:', err);
+        }
+      };
+      new ResizeObserver(() => chart.resize()).observe(container);
+    </script>
+  </body>
+</html>
