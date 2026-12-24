@@ -18,8 +18,23 @@ class ApiException implements Exception {
       devcode == 'TokenInvalid401' ||
       (statusCode == 403 && devcode == 'TokenInvalid401');
 
+  bool get isActiveSessionUseLiveChat =>
+      devcode == 'AiLiveSessionActiveUseLiveChat409';
+
   bool get isSessionConflict =>
-      statusCode == 409 || devcode == 'AiLiveSessionConflict409';
+      devcode == 'AiLiveSessionConflict409' ||
+      (statusCode == 409 &&
+          !isActiveSessionUseLiveChat &&
+          devcode != 'MT409');
+
+  bool get isSessionNotResumable =>
+      devcode == 'AiLiveSessionNotResumable400';
+
+  bool get isContinueUnsupportedMode =>
+      devcode == 'AiLiveContinueUnsupportedMode400';
+
+  bool get isTextInputRejected =>
+      devcode != null && devcode!.startsWith('TEXT_INPUT_');
 
   bool get isMinuteTrackerConflict =>
       statusCode == 409 || devcode == 'MT409';

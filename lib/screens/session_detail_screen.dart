@@ -21,6 +21,8 @@ class SessionDetailScreen extends StatefulWidget {
     required this.historyController,
     this.autoDelayedRefresh = false,
     this.initialTitle,
+    this.onContinueVoice,
+    this.onContinueText,
   });
 
   final String sessionCode;
@@ -28,6 +30,8 @@ class SessionDetailScreen extends StatefulWidget {
   final SessionHistoryController historyController;
   final bool autoDelayedRefresh;
   final String? initialTitle;
+  final ValueChanged<SessionDetail>? onContinueVoice;
+  final ValueChanged<SessionDetail>? onContinueText;
 
   @override
   State<SessionDetailScreen> createState() => _SessionDetailScreenState();
@@ -179,6 +183,22 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                     ),
 
                   if (summary != null) _SummaryCard(summary: summary),
+                  if (_detail != null &&
+                      summary != null &&
+                      summary.isResumable &&
+                      (widget.onContinueVoice != null ||
+                          widget.onContinueText != null)) ...[
+                    const SizedBox(height: 12),
+                    _ContinueActionsCard(
+                      isKhmer: isKhmer,
+                      onContinueVoice: widget.onContinueVoice == null
+                          ? null
+                          : () => widget.onContinueVoice!(_detail!),
+                      onContinueText: widget.onContinueText == null
+                          ? null
+                          : () => widget.onContinueText!(_detail!),
+                    ),
+                  ],
                   const SizedBox(height: 16),
 
                   Row(
@@ -386,6 +406,102 @@ class _SummaryCard extends StatelessWidget {
               color: Color(0xFF9FB0D6),
               fontSize: 11.5,
             ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ContinueActionsCard extends StatelessWidget {
+  const _ContinueActionsCard({
+    required this.isKhmer,
+    this.onContinueVoice,
+    this.onContinueText,
+  });
+
+  final bool isKhmer;
+  final VoidCallback? onContinueVoice;
+  final VoidCallback? onContinueText;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: KhemraColors.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: KhemraColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            isKhmer
+                ? 'បន្តការសន្ទនានេះជាមួយប្រវត្តិមុន'
+                : 'Continue this conversation with prior history',
+            style: const TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+              color: KhemraColors.navyPrimary,
+              fontFamilyFallback: KhemraTheme.fontFallbacks,
+            ),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              if (onContinueVoice != null)
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: onContinueVoice,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: KhemraColors.navyPrimary,
+                      foregroundColor: Colors.white,
+                      minimumSize: const Size(0, 42),
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                    ),
+                    icon: const Icon(Icons.graphic_eq_rounded, size: 18),
+                    label: Text(
+                      isKhmer ? 'បន្តសំឡេងផ្ទាល់' : 'Continue Voice',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        fontFamilyFallback: KhemraTheme.fontFallbacks,
+                      ),
+                    ),
+                  ),
+                ),
+              if (onContinueVoice != null && onContinueText != null)
+                const SizedBox(width: 8),
+              if (onContinueText != null)
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: onContinueText,
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: KhemraColors.navyPrimary,
+                      side: const BorderSide(color: KhemraColors.navyPrimary),
+                      minimumSize: const Size(0, 42),
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                    ),
+                    icon: const Icon(
+                      Icons.chat_bubble_outline_rounded,
+                      size: 17,
+                    ),
+                    label: Text(
+                      isKhmer ? 'បន្តជាអក្សរ' : 'Continue Text',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        fontFamilyFallback: KhemraTheme.fontFallbacks,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
           ),
         ],
       ),

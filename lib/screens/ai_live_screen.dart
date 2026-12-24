@@ -48,6 +48,7 @@ class _AiLiveScreenState extends State<AiLiveScreen> {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   final ScrollController _scrollController = ScrollController();
   final TextEditingController _promptInputController = TextEditingController();
+  final FocusNode _promptFocusNode = FocusNode();
 
   int? _selectedShopId;
   int _lastFeedCount = 0;
@@ -70,6 +71,7 @@ class _AiLiveScreenState extends State<AiLiveScreen> {
     super.initState();
     widget.liveController.addListener(_onLiveStateChanged);
     widget.liveController.onCallEnded = _handleCallEndedNavigation;
+    widget.liveController.onRestMessageCompleted = _handleRestMessageCompleted;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       widget.historyController.loadInitial(
         languageCode: widget.authController.languageCode,
@@ -83,17 +85,28 @@ class _AiLiveScreenState extends State<AiLiveScreen> {
     if (widget.liveController.onCallEnded == _handleCallEndedNavigation) {
       widget.liveController.onCallEnded = null;
     }
+    if (widget.liveController.onRestMessageCompleted ==
+        _handleRestMessageCompleted) {
+      widget.liveController.onRestMessageCompleted = null;
+    }
     _scrollController.dispose();
     _promptInputController.dispose();
+    _promptFocusNode.dispose();
     super.dispose();
   }
 
   void _onLiveStateChanged() {
     final feedCount = widget.liveController.feedItems.length;
-    if (feedCount != _lastFeedCount) {
+    if (feedCount != _lastFeedCount || widget.liveController.isSendingText) {
       _lastFeedCount = feedCount;
       _scrollToBottom();
     }
+  }
+
+  void _handleRestMessageCompleted(SendTextMessageResponse response) {
+    widget.historyController.loadInitial(
+      languageCode: widget.authController.languageCode,
+    );
   }
 
   void _scrollToBottom() {
@@ -118,6 +131,8 @@ class _AiLiveScreenState extends State<AiLiveScreen> {
           languageCode: lang,
           historyController: widget.historyController,
           autoDelayedRefresh: true,
+          onContinueVoice: _handleContinueVoiceFromDetail,
+          onContinueText: _handleContinueTextFromDetail,
         ),
       ),
     );
@@ -128,6 +143,74 @@ class _AiLiveScreenState extends State<AiLiveScreen> {
       languageCode: widget.authController.languageCode,
       shopId: _selectedShopId,
     );
+  }
+
+  Future<void> _continueVoiceCall({
+    String? sessionCode,
+    SessionDetail? priorDetail,
+  }) async {
+    final targetCode = sessionCode ?? widget.liveController.currentSessionCode;
+    if (targetCode == null || targetCode.isEmpty) {
+      await _startVoiceCall();
+      return;
+    }
+    await widget.liveController.continueCall(
+      sessionCode: targetCode,
+      languageCode: widget.authController.languageCode,
+      shopId: _selectedShopId,
+      priorDetail: priorDetail,
+    );
+  }
+
+  Future<void> _handleSendText([String? submittedText]) async {
+    final raw = submittedText ?? _promptInputController.text;
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return;
+
+    final live = widget.liveController;
+    if (live.isLiveConnected) {
+      _promptInputController.clear();
+      final sent = await live.sendLiveTextMessage(trimmed);
+      if (!sent && mounted && _promptInputController.text.isEmpty) {
+        _promptInputController.text = trimmed;
+      }
+      return;
+    }
+
+    if (!live.isInCall) {
+      _promptInputController.clear();
+      final response = await live.sendRestTextMessage(
+        message: trimmed,
+        languageCode: widget.authController.languageCode,
+        shopId: _selectedShopId,
+      );
+      if (response == null && mounted && _promptInputController.text.isEmpty) {
+        _promptInputController.text = trimmed;
+      }
+    }
+  }
+
+  void _handleContinueVoiceFromDetail(SessionDetail detail) {
+    Navigator.of(context).popUntil((route) => route.isFirst);
+    _continueVoiceCall(
+      sessionCode: detail.summary.sessionCode,
+      priorDetail: detail,
+    );
+  }
+
+  void _handleContinueTextFromDetail(SessionDetail detail) {
+    Navigator.of(context).popUntil((route) => route.isFirst);
+    widget.liveController.loadSessionForContinuation(detail);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _promptFocusNode.requestFocus();
+      }
+    });
+  }
+
+  void _handleContinueFromHistory(SessionSummary session) {
+    Navigator.of(context).popUntil((route) => route.isFirst);
+    _continueVoiceCall(sessionCode: session.sessionCode);
   }
 
   Future<void> _endVoiceCall() async {
@@ -178,6 +261,7 @@ class _AiLiveScreenState extends State<AiLiveScreen> {
           authController: widget.authController,
           historyController: widget.historyController,
           onSelectSession: _openSessionDetail,
+          onContinueSession: _handleContinueFromHistory,
         ),
       ),
     );
@@ -191,6 +275,8 @@ class _AiLiveScreenState extends State<AiLiveScreen> {
           languageCode: widget.authController.languageCode,
           historyController: widget.historyController,
           initialTitle: session.title,
+          onContinueVoice: _handleContinueVoiceFromDetail,
+          onContinueText: _handleContinueTextFromDetail,
         ),
       ),
     );
@@ -363,10 +449,9 @@ class _AiLiveScreenState extends State<AiLiveScreen> {
         final auth = widget.authController;
         final live = widget.liveController;
         final isKhmer = auth.languageCode == 'KH';
-        final hasConversation =
-            live.isInCall ||
-            live.feedItems.isNotEmpty ||
-            live.lastEndResponse != null;
+        final hasConversation = live.hasConversationContext;
+        final hasCurrentSession =
+            !live.isInCall && live.currentSessionCode != null;
 
         return Scaffold(
           key: _scaffoldKey,
@@ -422,6 +507,12 @@ class _AiLiveScreenState extends State<AiLiveScreen> {
                 onTapMinuteTracker:
                     widget.minuteController == null ? null : _openMinuteTracker,
                 onTapAnalytics: _openAnalytics,
+                onContinueCurrentVoice: hasCurrentSession
+                    ? () => _continueVoiceCall()
+                    : null,
+                onNewChat: hasCurrentSession
+                    ? live.resetConversationView
+                    : null,
               ),
 
               // Main scrolling feed
@@ -449,8 +540,18 @@ class _AiLiveScreenState extends State<AiLiveScreen> {
                     if (live.errorMessage != null && !live.hasSessionConflict)
                       _ErrorBanner(
                         message: live.errorMessage!,
-                        onRetry: live.isInCall ? null : _startVoiceCall,
+                        onRetry: live.isInCall
+                            ? null
+                            : (live.currentSessionCode != null
+                                  ? () => _continueVoiceCall()
+                                  : _startVoiceCall),
                         onDismiss: live.clearError,
+                      ),
+
+                    if (live.lastTextRejection != null)
+                      _TextRejectionBanner(
+                        event: live.lastTextRejection!,
+                        onDismiss: live.clearTextRejection,
                       ),
 
                     if (!hasConversation) ...[
@@ -467,10 +568,7 @@ class _AiLiveScreenState extends State<AiLiveScreen> {
                       SalesPreviewCard(
                         isKhmer: isKhmer,
                         onExpandAnalytics: _openAnalytics,
-                        onPromptTap: (prompt) {
-                          _promptInputController.text = prompt;
-                          _startVoiceCall();
-                        },
+                        onPromptTap: (prompt) => _handleSendText(prompt),
                       ),
                       const SizedBox(height: 14),
                       _StartCallCard(
@@ -479,11 +577,12 @@ class _AiLiveScreenState extends State<AiLiveScreen> {
                         selectedShopId: _selectedShopId,
                         prompts: isKhmer ? _khTestPrompts : _enTestPrompts,
                         onStartCall: _startVoiceCall,
+                        onTapPrompt: (prompt) => _handleSendText(prompt),
                         onTapSettings: _openSessionOptionsSheet,
                         onTapHistory: _openSessionHistory,
                       ),
                     ] else ...[
-                      // Live Captions & Interactive Charts Feed (§2b & §6.3)
+                      // Live Captions, REST Text Chat & Interactive Charts Feed (§2b, §2c, §3c)
                       if (live.feedItems.isEmpty && live.isInCall)
                         _WaitingCaptionsHint(
                           isKhmer: isKhmer,
@@ -506,8 +605,12 @@ class _AiLiveScreenState extends State<AiLiveScreen> {
                             sequenceNo: item.caption!.sequenceNo,
                           ),
 
+                      if (!live.isInCall && live.isSendingText)
+                        _AiThinkingBubble(isKhmer: isKhmer),
+
                       if (!live.isInCall && live.lastEndResponse != null)
                         _CallCompletedCard(
+                          isKhmer: isKhmer,
                           response: live.lastEndResponse!,
                           onViewTranscripts: () {
                             final code = live.lastCompletedSessionCode;
@@ -519,10 +622,17 @@ class _AiLiveScreenState extends State<AiLiveScreen> {
                                   languageCode: auth.languageCode,
                                   historyController: widget.historyController,
                                   autoDelayedRefresh: false,
+                                  onContinueVoice:
+                                      _handleContinueVoiceFromDetail,
+                                  onContinueText:
+                                      _handleContinueTextFromDetail,
                                 ),
                               ),
                             );
                           },
+                          onContinueCall: () => _continueVoiceCall(
+                            sessionCode: live.lastCompletedSessionCode,
+                          ),
                           onStartNewCall: _startVoiceCall,
                         ),
                     ],
@@ -539,35 +649,59 @@ class _AiLiveScreenState extends State<AiLiveScreen> {
                   onOpenDebugLog: _openDebugLog,
                 ),
 
-              // Bottom Bar (matches all mockup screens!)
+              // Bottom Bar (REST text chat, live lk.chat text, and voice call controls)
               KhemraBottomBar(
                 textController: _promptInputController,
-                placeholder: isKhmer
-                    ? 'សរសេរសាររបស់អ្នក...'
-                    : 'Start AI Live voice call...',
+                focusNode: _promptFocusNode,
+                placeholder: live.isLiveConnected
+                    ? (isKhmer
+                          ? 'ផ្ញើសារក្នុងការហៅ (អតិបរមា 500)...'
+                          : 'Send text in live call (lk.chat)...')
+                    : (hasCurrentSession
+                          ? (isKhmer
+                                ? 'បន្តសរសេរសារក្នុងសម័យនេះ...'
+                                : 'Continue this conversation by text...')
+                          : (isKhmer
+                                ? 'សរសេរសារ ឬចាប់ផ្ដើមសំឡេងផ្ទាល់...'
+                                : 'Send a text message or start AI Live...')),
                 isLiveActive: live.isLiveConnected,
                 isConnecting: live.isConnecting,
                 isMicMuted: live.isMicMuted,
+                isSendingText: live.isSendingText,
+                isTextEnabled:
+                    !live.isConnecting &&
+                    live.callState != AiLiveCallState.ending,
+                maxChars: live.isLiveConnected
+                    ? AiLiveController.liveTextInputMaxChars
+                    : AiLiveController.restTextChatMaxChars,
+                liveButtonTooltip: live.isInCall
+                    ? 'End AI Live Call'
+                    : (hasCurrentSession
+                          ? 'Continue AI Live Call'
+                          : 'Start AI Live Call'),
                 onOptionsPressed: _openSessionOptionsSheet,
                 onMicPressed: () {
                   if (live.isLiveConnected) {
                     live.toggleMicMute();
                   } else if (!live.isInCall) {
-                    _startVoiceCall();
+                    if (hasCurrentSession) {
+                      _continueVoiceCall();
+                    } else {
+                      _startVoiceCall();
+                    }
                   }
                 },
                 onLiveButtonPressed: () {
                   if (live.isInCall) {
                     _endVoiceCall();
+                  } else if (hasCurrentSession) {
+                    _continueVoiceCall();
                   } else {
                     _startVoiceCall();
                   }
                 },
-                onSubmitted: (_) {
-                  if (!live.isInCall) {
-                    _startVoiceCall();
-                  }
-                },
+                onSendText: _handleSendText,
+                onSubmitted: _handleSendText,
               ),
             ],
           ),
@@ -586,6 +720,8 @@ class _TopStatusStrip extends StatelessWidget {
     required this.onTapOptions,
     this.onTapMinuteTracker,
     required this.onTapAnalytics,
+    this.onContinueCurrentVoice,
+    this.onNewChat,
   });
 
   final AuthController auth;
@@ -595,10 +731,15 @@ class _TopStatusStrip extends StatelessWidget {
   final VoidCallback onTapOptions;
   final VoidCallback? onTapMinuteTracker;
   final VoidCallback onTapAnalytics;
+  final VoidCallback? onContinueCurrentVoice;
+  final VoidCallback? onNewChat;
 
   @override
   Widget build(BuildContext context) {
     final session = live.activeSession;
+    final isKhmer = auth.languageCode == 'KH';
+    final currentCode = live.currentSessionCode;
+    final currentTitle = live.currentSessionTitle;
 
     return Container(
       width: double.infinity,
@@ -615,6 +756,14 @@ class _TopStatusStrip extends StatelessWidget {
                   scrollDirection: Axis.horizontal,
                   child: Row(
                     children: [
+                      if (session.isResumed) ...[
+                        _MetaPill(
+                          icon: Icons.replay_rounded,
+                          label: 'Resumed • r${session.segmentNo ?? 2}',
+                          highlighted: true,
+                        ),
+                        const SizedBox(width: 6),
+                      ],
                       _MetaPill(
                         icon: Icons.cloud_done_outlined,
                         label: 'provider: ${session.providerUsed}',
@@ -655,80 +804,178 @@ class _TopStatusStrip extends StatelessWidget {
                 ],
               ],
             )
-          : Row(
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Expanded(
-                  child: InkWell(
-                    onTap: onTapOptions,
-                    borderRadius: BorderRadius.circular(8),
-                    child: Row(
-                      children: [
-                        const Icon(
-                          Icons.person_outline_rounded,
-                          size: 16,
-                          color: KhemraColors.navyPrimary,
+                Row(
+                  children: [
+                    Expanded(
+                      child: InkWell(
+                        onTap: onTapOptions,
+                        borderRadius: BorderRadius.circular(8),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              Icons.person_outline_rounded,
+                              size: 16,
+                              color: KhemraColors.navyPrimary,
+                            ),
+                            const SizedBox(width: 5),
+                            Flexible(
+                              child: Text(
+                                '${auth.userProfile?.displayName ?? "Tester"}'
+                                '${selectedShopId != null ? " • Shop #$selectedShopId" : ""}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: KhemraColors.navyPrimary,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
-                        const SizedBox(width: 5),
-                        Flexible(
-                          child: Text(
-                            '${auth.userProfile?.displayName ?? "Tester"}'
-                            '${selectedShopId != null ? " • Shop #$selectedShopId" : ""}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    _LangPill(
+                      code: 'KH',
+                      selected: auth.languageCode == 'KH',
+                      onTap: () => onSelectLanguage('KH'),
+                    ),
+                    const SizedBox(width: 4),
+                    _LangPill(
+                      code: 'EN',
+                      selected: auth.languageCode == 'EN',
+                      onTap: () => onSelectLanguage('EN'),
+                    ),
+                    const SizedBox(width: 6),
+                    if (onTapMinuteTracker != null) ...[
+                      Tooltip(
+                        message: 'AI Minute Tracker',
+                        child: InkWell(
+                          onTap: onTapMinuteTracker,
+                          borderRadius: BorderRadius.circular(8),
+                          child: const Padding(
+                            padding: EdgeInsets.all(4),
+                            child: Icon(
+                              Icons.description_outlined,
+                              size: 18,
                               color: KhemraColors.navyPrimary,
                             ),
                           ),
                         ),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                _LangPill(
-                  code: 'KH',
-                  selected: auth.languageCode == 'KH',
-                  onTap: () => onSelectLanguage('KH'),
-                ),
-                const SizedBox(width: 4),
-                _LangPill(
-                  code: 'EN',
-                  selected: auth.languageCode == 'EN',
-                  onTap: () => onSelectLanguage('EN'),
-                ),
-                const SizedBox(width: 6),
-                if (onTapMinuteTracker != null) ...[
-                  Tooltip(
-                    message: 'AI Minute Tracker',
-                    child: InkWell(
-                      onTap: onTapMinuteTracker,
+                      ),
+                      const SizedBox(width: 2),
+                    ],
+                    InkWell(
+                      onTap: onTapAnalytics,
                       borderRadius: BorderRadius.circular(8),
                       child: const Padding(
                         padding: EdgeInsets.all(4),
                         child: Icon(
-                          Icons.description_outlined,
+                          Icons.bar_chart_rounded,
                           size: 18,
                           color: KhemraColors.navyPrimary,
                         ),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 2),
-                ],
-                InkWell(
-                  onTap: onTapAnalytics,
-                  borderRadius: BorderRadius.circular(8),
-                  child: const Padding(
-                    padding: EdgeInsets.all(4),
-                    child: Icon(
-                      Icons.bar_chart_rounded,
-                      size: 18,
-                      color: KhemraColors.navyPrimary,
-                    ),
-                  ),
+                  ],
                 ),
+                if (currentCode != null) ...[
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.forum_outlined,
+                        size: 14,
+                        color: KhemraColors.navyPrimary,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          (currentTitle != null && currentTitle.isNotEmpty)
+                              ? currentTitle
+                              : 'Session ${currentCode.length > 8 ? "${currentCode.substring(0, 8)}..." : currentCode}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: KhemraColors.textSecondary,
+                            fontFamilyFallback: KhemraTheme.fontFallbacks,
+                          ),
+                        ),
+                      ),
+                      if (onContinueCurrentVoice != null) ...[
+                        const SizedBox(width: 6),
+                        InkWell(
+                          onTap: onContinueCurrentVoice,
+                          borderRadius: BorderRadius.circular(999),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 9,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: KhemraColors.navyPrimary,
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(
+                                  Icons.graphic_eq_rounded,
+                                  size: 13,
+                                  color: Colors.white,
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  isKhmer ? 'បន្តសំឡេង' : 'Continue Voice',
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                    color: Colors.white,
+                                    fontFamilyFallback:
+                                        KhemraTheme.fontFallbacks,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                      if (onNewChat != null) ...[
+                        const SizedBox(width: 6),
+                        InkWell(
+                          onTap: onNewChat,
+                          borderRadius: BorderRadius.circular(999),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: KhemraColors.surface,
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(color: KhemraColors.border),
+                            ),
+                            child: Text(
+                              isKhmer ? 'ថ្មី' : 'New',
+                              style: const TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: KhemraColors.textSecondary,
+                                fontFamilyFallback: KhemraTheme.fontFallbacks,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ],
               ],
             ),
     );
@@ -825,6 +1072,7 @@ class _StartCallCard extends StatelessWidget {
     required this.selectedShopId,
     required this.prompts,
     required this.onStartCall,
+    required this.onTapPrompt,
     required this.onTapSettings,
     required this.onTapHistory,
   });
@@ -834,6 +1082,7 @@ class _StartCallCard extends StatelessWidget {
   final int? selectedShopId;
   final List<String> prompts;
   final VoidCallback onStartCall;
+  final ValueChanged<String> onTapPrompt;
   final VoidCallback onTapSettings;
   final VoidCallback onTapHistory;
 
@@ -901,7 +1150,9 @@ class _StartCallCard extends StatelessWidget {
           ),
           const SizedBox(height: 12),
           Text(
-            isKhmer ? 'សំណួរសាកល្បង (និយាយផ្ទាល់):' : 'Voice Test Prompts:',
+            isKhmer
+                ? 'សំណួរសាកល្បង (ចុចដើម្បីផ្ញើជាអក្សរ ឬនិយាយផ្ទាល់):'
+                : 'Quick Prompts (tap to send as text, or ask live):',
             style: const TextStyle(
               fontSize: 11.5,
               fontWeight: FontWeight.w700,
@@ -912,14 +1163,41 @@ class _StartCallCard extends StatelessWidget {
           const SizedBox(height: 6),
           for (final prompt in prompts)
             Padding(
-              padding: const EdgeInsets.only(bottom: 4),
-              child: Text(
-                '• "$prompt"',
-                style: const TextStyle(
-                  fontSize: 12,
-                  color: KhemraColors.textSecondary,
-                  height: 1.35,
-                  fontFamilyFallback: KhemraTheme.fontFallbacks,
+              padding: const EdgeInsets.only(bottom: 6),
+              child: InkWell(
+                onTap: () => onTapPrompt(prompt),
+                borderRadius: BorderRadius.circular(10),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 7,
+                  ),
+                  decoration: BoxDecoration(
+                    color: KhemraColors.surface,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: KhemraColors.border),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          prompt,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: KhemraColors.textPrimary,
+                            height: 1.35,
+                            fontFamilyFallback: KhemraTheme.fontFallbacks,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      const Icon(
+                        Icons.send_rounded,
+                        size: 14,
+                        color: KhemraColors.navyPrimary,
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -982,13 +1260,17 @@ class _WaitingCaptionsHint extends StatelessWidget {
 
 class _CallCompletedCard extends StatelessWidget {
   const _CallCompletedCard({
+    required this.isKhmer,
     required this.response,
     required this.onViewTranscripts,
+    required this.onContinueCall,
     required this.onStartNewCall,
   });
 
+  final bool isKhmer;
   final EndSessionResponse response;
   final VoidCallback onViewTranscripts;
+  final VoidCallback onContinueCall;
   final VoidCallback onStartNewCall;
 
   @override
@@ -1030,23 +1312,180 @@ class _CallCompletedCard extends StatelessWidget {
               ),
             ],
           ),
+          const SizedBox(height: 6),
+          Text(
+            isKhmer
+                ? 'អ្នកអាចបន្តការហៅសំឡេង ឬសរសេរសារខាងក្រោមដើម្បីបន្តសម័យនេះ។'
+                : 'Continue this session by voice or type a message below to keep chatting.',
+            style: const TextStyle(
+              fontSize: 12,
+              color: KhemraColors.textSecondary,
+              fontFamilyFallback: KhemraTheme.fontFallbacks,
+            ),
+          ),
           const SizedBox(height: 10),
           Row(
             children: [
               Expanded(
-                child: OutlinedButton(
-                  onPressed: onViewTranscripts,
-                  child: const Text('View Transcripts'),
+                child: FilledButton.icon(
+                  onPressed: onContinueCall,
+                  icon: const Icon(Icons.graphic_eq_rounded, size: 17),
+                  label: Text(
+                    isKhmer ? 'បន្តការហៅ' : 'Continue Call',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
               ),
               const SizedBox(width: 8),
               Expanded(
-                child: FilledButton(
-                  onPressed: onStartNewCall,
-                  child: const Text('New Call'),
+                child: OutlinedButton(
+                  onPressed: onViewTranscripts,
+                  child: Text(
+                    isKhmer ? 'កំណត់ត្រា' : 'Transcripts',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
               ),
             ],
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            child: TextButton.icon(
+              onPressed: onStartNewCall,
+              icon: const Icon(Icons.add_call, size: 16),
+              label: Text(
+                isKhmer ? 'ចាប់ផ្ដើមសម័យថ្មី' : 'Start Fresh New Call',
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AiThinkingBubble extends StatelessWidget {
+  const _AiThinkingBubble({required this.isKhmer});
+
+  final bool isKhmer;
+
+  @override
+  Widget build(BuildContext context) {
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: Container(
+        margin: const EdgeInsets.symmetric(vertical: 5),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        decoration: BoxDecoration(
+          color: KhemraColors.assistantBubble,
+          borderRadius: const BorderRadius.only(
+            topLeft: Radius.circular(16),
+            topRight: Radius.circular(16),
+            bottomLeft: Radius.circular(6),
+            bottomRight: Radius.circular(16),
+          ),
+          border: Border.all(
+            color: KhemraColors.navyPrimary.withValues(alpha: 0.16),
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(
+              width: 14,
+              height: 14,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: KhemraColors.navyPrimary,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Text(
+              isKhmer ? 'ខេមរាបុត្រ កំពុងគិត...' : 'Khemra AI is thinking...',
+              style: const TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w500,
+                color: KhemraColors.navyPrimary,
+                fontFamilyFallback: KhemraTheme.fontFallbacks,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _TextRejectionBanner extends StatelessWidget {
+  const _TextRejectionBanner({
+    required this.event,
+    required this.onDismiss,
+  });
+
+  final TextInputRejectedEvent event;
+  final VoidCallback onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFF7E6),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFFF3C969)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Padding(
+            padding: EdgeInsets.only(top: 1),
+            child: Icon(
+              Icons.warning_amber_rounded,
+              color: KhemraColors.warningAmber,
+              size: 18,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  event.message,
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: KhemraColors.textPrimary,
+                    height: 1.35,
+                    fontFamilyFallback: KhemraTheme.fontFallbacks,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  event.maxChars != null
+                      ? '${event.code} • max ${event.maxChars} chars'
+                      : event.code,
+                  style: const TextStyle(
+                    fontSize: 11,
+                    color: KhemraColors.textSecondary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            onPressed: onDismiss,
+            icon: const Icon(
+              Icons.close_rounded,
+              size: 16,
+              color: KhemraColors.textSecondary,
+            ),
+            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+            padding: EdgeInsets.zero,
           ),
         ],
       ),

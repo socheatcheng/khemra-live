@@ -348,6 +348,10 @@ class AiProcessingJob {
     this.startedAt,
     this.completedAt,
     this.createdAt,
+    this.estimatedMinSeconds,
+    this.estimatedMaxSeconds,
+    this.elapsedSeconds,
+    this.estimatedRemainingSeconds,
   });
 
   final int id;
@@ -362,6 +366,70 @@ class AiProcessingJob {
   final DateTime? startedAt;
   final DateTime? completedAt;
   final DateTime? createdAt;
+
+  /// Estimated total duration for a normal run (seconds). `null` once terminal.
+  final int? estimatedMinSeconds;
+
+  /// Safe upper total duration including a stall retry buffer (seconds). `null` once terminal.
+  final int? estimatedMaxSeconds;
+
+  /// Seconds elapsed since `started_at` (or `created_at`). `null` once terminal.
+  final int? elapsedSeconds;
+
+  /// Approximate seconds remaining (`max(5, estimatedMax - elapsed)`). `null` once terminal.
+  final int? estimatedRemainingSeconds;
+
+  bool get isTerminal =>
+      statusCode == 'SUCCEEDED' ||
+      statusCode == 'COMPLETED' ||
+      statusCode == 'FAILED';
+
+  bool get hasEta =>
+      !isTerminal &&
+      estimatedMinSeconds != null &&
+      estimatedMaxSeconds != null &&
+      elapsedSeconds != null;
+
+  bool get isAlmostDone => hasEta && elapsedSeconds! >= estimatedMinSeconds!;
+
+  /// Range-based ETA copy that avoids frozen `0:00` countdowns on retries:
+  /// - While `elapsed_seconds < estimated_min_seconds`: `"Estimated time: ~1–2 min"`
+  /// - Once `elapsed_seconds >= estimated_min_seconds`: `"Almost done…"`
+  String? get estimatedTimeLabel {
+    if (!hasEta) return null;
+    if (isAlmostDone) return 'Almost done…';
+    final range = formatEtaRange(estimatedMinSeconds!, estimatedMaxSeconds!);
+    return 'Estimated time: ~$range';
+  }
+
+  /// Soft progress ratio in `0.0..0.95` while running within the expected range.
+  /// Returns `null` once `isAlmostDone` so the UI can switch to an indeterminate
+  /// indicator instead of appearing stuck at 100%.
+  double? get estimatedProgress {
+    if (!hasEta || isAlmostDone) return null;
+    final minSec = estimatedMinSeconds!;
+    if (minSec <= 0) return null;
+    return (elapsedSeconds! / minSec).clamp(0.05, 0.95);
+  }
+
+  /// Formats a min–max ETA window in seconds into a concise human-readable range.
+  ///
+  /// Example: `formatEtaRange(69, 119)` -> `'1–2 min'`.
+  static String formatEtaRange(int minSeconds, int maxSeconds) {
+    final safeMin = math.max(0, math.min(minSeconds, maxSeconds));
+    final safeMax = math.max(safeMin, math.max(minSeconds, maxSeconds));
+
+    if (safeMax < 60) {
+      return safeMin == safeMax ? '$safeMin sec' : '$safeMin–$safeMax sec';
+    }
+    if (safeMin < 60) {
+      final maxMin = (safeMax / 60).ceil();
+      return '<1–$maxMin min';
+    }
+    final minMin = math.max(1, (safeMin / 60).round());
+    final maxMin = math.max(minMin, (safeMax / 60).round());
+    return minMin == maxMin ? '$minMin min' : '$minMin–$maxMin min';
+  }
 
   factory AiProcessingJob.fromJson(Map<String, dynamic> json) {
     final ref = json['ai_processing_job_status_ref'];
@@ -391,6 +459,12 @@ class AiProcessingJob {
       startedAt: _parseDate(json['started_at']),
       completedAt: _parseDate(json['completed_at']),
       createdAt: _parseDate(json['created_at']),
+      estimatedMinSeconds: _asNullableInt(json['estimated_min_seconds']),
+      estimatedMaxSeconds: _asNullableInt(json['estimated_max_seconds']),
+      elapsedSeconds: _asNullableInt(json['elapsed_seconds']),
+      estimatedRemainingSeconds: _asNullableInt(
+        json['estimated_remaining_seconds'],
+      ),
     );
   }
 }

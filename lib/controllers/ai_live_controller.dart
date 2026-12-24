@@ -22,17 +22,22 @@ enum AiLiveCallState {
 
 typedef MicPermissionRequester = Future<bool> Function();
 typedef CallEndedCallback = void Function(String sessionCode);
+typedef LiveTextSender = Future<void> Function(String text, String topic);
+typedef RestMessageCompletedCallback =
+    void Function(SendTextMessageResponse response);
 
 class AiLiveController extends ChangeNotifier {
   AiLiveController({
     required this._api,
     required this._debugLog,
     this._micPermissionRequester,
+    this._liveTextSender,
   });
 
   final KhemraApiClient _api;
   final DebugLogStore _debugLog;
   final MicPermissionRequester? _micPermissionRequester;
+  final LiveTextSender? _liveTextSender;
 
   AiLiveCallState _callState = AiLiveCallState.idle;
   StartSessionResponse? _activeSession;
@@ -46,10 +51,22 @@ class AiLiveController extends ChangeNotifier {
   int _remainingSeconds = 0;
   bool _hasSessionConflict = false;
   bool _isRecoveringConflict = false;
+  String? _conflictContinueSessionCode;
+  bool _isResumingCall = false;
   String? _errorMessage;
   String? _lastCompletedSessionCode;
+  String? _currentSessionCode;
+  String? _currentSessionTitle;
+  String? _currentSessionLanguageCode;
+  int? _currentDefaultShopId;
+  List<AiLiveShop> _currentShops = const [];
+  bool _isSendingText = false;
+  TextInputRejectedEvent? _lastTextRejection;
 
   static const String uiDataTopic = 'ai_live.ui';
+  static const String chatTextTopic = 'lk.chat';
+  static const int liveTextInputMaxChars = 500;
+  static const int restTextChatMaxChars = 1000;
 
   final List<LiveCaption> _captions = [];
   final List<AiLiveChart> _charts = [];
@@ -61,6 +78,7 @@ class AiLiveController extends ChangeNotifier {
   Timer? _countdownTimer;
   bool _endingManually = false;
   CallEndedCallback? onCallEnded;
+  RestMessageCompletedCallback? onRestMessageCompleted;
 
   AiLiveCallState get callState => _callState;
   bool get isInCall => _callState != AiLiveCallState.idle;
@@ -71,6 +89,8 @@ class AiLiveController extends ChangeNotifier {
   bool get isLiveConnected =>
       _callState == AiLiveCallState.connected ||
       _callState == AiLiveCallState.agentJoined;
+  bool get isResumingCall => _isResumingCall;
+  bool get isSendingText => _isSendingText;
   StartSessionResponse? get activeSession => _activeSession;
   EndSessionResponse? get lastEndResponse => _lastEndResponse;
   bool get isMicMuted => _isMicMuted;
@@ -83,7 +103,23 @@ class AiLiveController extends ChangeNotifier {
   bool get hasSessionConflict => _hasSessionConflict;
   bool get isRecoveringConflict => _isRecoveringConflict;
   String? get errorMessage => _errorMessage;
+  TextInputRejectedEvent? get lastTextRejection => _lastTextRejection;
   String? get lastCompletedSessionCode => _lastCompletedSessionCode;
+  String? get currentSessionCode =>
+      _activeSession?.sessionCode ?? _currentSessionCode;
+  String? get currentSessionTitle =>
+      _activeSession?.title ?? _currentSessionTitle;
+  String? get currentSessionLanguageCode =>
+      _activeSession?.languageCode ?? _currentSessionLanguageCode;
+  int? get currentDefaultShopId =>
+      _activeSession?.defaultShopId ?? _currentDefaultShopId;
+  List<AiLiveShop> get currentShops =>
+      _activeSession?.shops ?? _currentShops;
+  bool get hasConversationContext =>
+      isInCall ||
+      _feedEntries.isNotEmpty ||
+      _lastEndResponse != null ||
+      _currentSessionCode != null;
   List<LiveCaption> get captions => List.unmodifiable(_captions);
   List<AiLiveChart> get charts => List.unmodifiable(_charts);
 
@@ -113,6 +149,14 @@ class AiLiveController extends ChangeNotifier {
   void clearError() {
     _errorMessage = null;
     _hasSessionConflict = false;
+    _conflictContinueSessionCode = null;
+    _lastTextRejection = null;
+    notifyListeners();
+  }
+
+  void clearTextRejection() {
+    if (_lastTextRejection == null) return;
+    _lastTextRejection = null;
     notifyListeners();
   }
 
@@ -124,9 +168,87 @@ class AiLiveController extends ChangeNotifier {
     _activeStreamIdBySegment.clear();
     _lastEndResponse = null;
     _lastCompletedSessionCode = null;
+    _currentSessionCode = null;
+    _currentSessionTitle = null;
+    _currentSessionLanguageCode = null;
+    _currentDefaultShopId = null;
+    _currentShops = const [];
     _errorMessage = null;
+    _lastTextRejection = null;
     _hasSessionConflict = false;
+    _conflictContinueSessionCode = null;
     notifyListeners();
+  }
+
+  /// Loads a finished session's persisted transcripts & charts into the main
+  /// conversation view so the user can continue chatting by text (`POST /message`)
+  /// or seamlessly launch Direct Mode voice continuation (`POST /continue`).
+  void loadSessionForContinuation(SessionDetail detail) {
+    if (isInCall) return;
+    _seedFeedFromDetail(detail);
+    _lastEndResponse = null;
+    _errorMessage = null;
+    _lastTextRejection = null;
+    _hasSessionConflict = false;
+    _conflictContinueSessionCode = null;
+    notifyListeners();
+  }
+
+  void _seedFeedFromDetail(SessionDetail detail) {
+    _captions.clear();
+    _charts.clear();
+    _feedEntries.clear();
+    _activeStreamIdBySegment.clear();
+
+    _currentSessionCode = detail.summary.sessionCode;
+    _currentSessionTitle = detail.summary.title;
+    _currentSessionLanguageCode = detail.summary.languageCode;
+    _lastCompletedSessionCode = detail.summary.sessionCode;
+
+    for (final turn in detail.transcripts) {
+      final speaker = turn.isUser ? 'user' : 'assistant';
+      final segId = 'hist-seq-${turn.sequenceNo}-${turn.id}';
+      _captions.add(
+        LiveCaption(
+          segmentId: segId,
+          speaker: speaker,
+          text: turn.text,
+          isFinal: true,
+          timestamp: turn.createdAt ?? DateTime.now(),
+          sequenceNo: turn.sequenceNo,
+        ),
+      );
+      _feedEntries.add(_FeedEntry.caption('$speaker::$segId'));
+
+      for (final chart in turn.charts) {
+        final chartKey = chart.chartId.isNotEmpty
+            ? chart.chartId
+            : 'hist-chart-${turn.sequenceNo}-${_charts.length}';
+        final resolvedChart = chart.chartId.isNotEmpty
+            ? chart
+            : AiLiveChart(
+                chartId: chartKey,
+                intentName: chart.intentName,
+                chartType: chart.chartType,
+                title: chart.title,
+                subtitle: chart.subtitle,
+                currency: chart.currency,
+                languageCode: chart.languageCode,
+                library: chart.library,
+                option: chart.option,
+                timestampMs: chart.timestampMs,
+              );
+        final existingIdx = _charts.indexWhere(
+          (c) => c.chartId == resolvedChart.chartId,
+        );
+        if (existingIdx != -1) {
+          _charts[existingIdx] = resolvedChart;
+        } else {
+          _charts.add(resolvedChart);
+          _feedEntries.add(_FeedEntry.chart(resolvedChart.chartId));
+        }
+      }
+    }
   }
 
   Future<bool> startCall({
@@ -136,9 +258,17 @@ class AiLiveController extends ChangeNotifier {
     if (isInCall) return false;
 
     _errorMessage = null;
+    _lastTextRejection = null;
     _hasSessionConflict = false;
+    _conflictContinueSessionCode = null;
+    _isResumingCall = false;
     _lastEndResponse = null;
     _lastCompletedSessionCode = null;
+    _currentSessionCode = null;
+    _currentSessionTitle = null;
+    _currentSessionLanguageCode = null;
+    _currentDefaultShopId = null;
+    _currentShops = const [];
     _captions.clear();
     _charts.clear();
     _feedEntries.clear();
@@ -178,6 +308,7 @@ class AiLiveController extends ChangeNotifier {
       _callState = AiLiveCallState.idle;
       if (e.isSessionConflict) {
         _hasSessionConflict = true;
+        _conflictContinueSessionCode = null;
         _errorMessage =
             'An open AI Live session already exists (409 AiLiveSessionConflict409). Recover it below to start a new call.';
       } else if (e.isShopAccessDenied) {
@@ -199,12 +330,139 @@ class AiLiveController extends ChangeNotifier {
       return false;
     }
 
+    return _connectLiveKitRoom(session);
+  }
+
+  /// Continues a finished (`COMPLETED` or `EXPIRED`) AI Live session in Direct Mode
+  /// (`POST /api/v18/public/ai-live-session/continue`), keeping prior transcripts
+  /// visible and connecting to the fresh segment LiveKit room.
+  Future<bool> continueCall({
+    required String sessionCode,
+    String? languageCode,
+    int? shopId,
+    SessionDetail? priorDetail,
+  }) async {
+    if (isInCall) return false;
+    final trimmedCode = sessionCode.trim();
+    if (trimmedCode.isEmpty) return false;
+
+    _errorMessage = null;
+    _lastTextRejection = null;
+    _hasSessionConflict = false;
+    _conflictContinueSessionCode = null;
+    _isResumingCall = true;
+    _lastEndResponse = null;
+    _agentIdentity = null;
+    _isUserSpeaking = false;
+    _isAgentSpeaking = false;
+    _isMicMuted = false;
+    _isSpeakerOn = true;
+    _elapsedSeconds = 0;
+
+    if (priorDetail != null) {
+      _seedFeedFromDetail(priorDetail);
+    } else if (_currentSessionCode != trimmedCode) {
+      _captions.clear();
+      _charts.clear();
+      _feedEntries.clear();
+      _activeStreamIdBySegment.clear();
+      _currentSessionCode = trimmedCode;
+    }
+
+    // 1. Request microphone permission
+    _callState = AiLiveCallState.requestingPermission;
+    notifyListeners();
+
+    final hasMicPermission = await _ensureMicrophonePermission();
+    if (!hasMicPermission) {
+      _callState = AiLiveCallState.idle;
+      _isResumingCall = false;
+      _errorMessage =
+          'Microphone permission is required for AI Live voice calls.';
+      _debugLog.error('Microphone permission denied');
+      notifyListeners();
+      return false;
+    }
+
+    // 2. Best-effort preload of prior transcripts if not already in view
+    _callState = AiLiveCallState.startingSession;
+    notifyListeners();
+
+    if (priorDetail == null && _feedEntries.isEmpty) {
+      try {
+        final fetched = await _api.getSessionDetail(
+          sessionCode: trimmedCode,
+          languageCode: languageCode,
+        );
+        _seedFeedFromDetail(fetched);
+        notifyListeners();
+      } catch (e) {
+        _debugLog.info(
+          'Skipped preloading detail before /continue',
+          detail: '$e',
+        );
+      }
+    }
+
+    // 3. Call POST /api/v18/public/ai-live-session/continue
+    StartSessionResponse session;
+    try {
+      session = await _api.continueAiLiveSession(
+        sessionCode: trimmedCode,
+        languageCode: languageCode,
+        ecomShopChanelId: shopId,
+      );
+    } on ApiException catch (e) {
+      _callState = AiLiveCallState.idle;
+      _isResumingCall = false;
+      if (e.isSessionConflict) {
+        _hasSessionConflict = true;
+        _conflictContinueSessionCode = trimmedCode;
+        _errorMessage =
+            'An open AI Live session already exists (409 AiLiveSessionConflict409). Recover it below to continue this session.';
+      } else if (e.isSessionNotResumable) {
+        _errorMessage =
+            'This session cannot be continued (only COMPLETED or EXPIRED sessions are resumable): ${e.message}';
+      } else if (e.isContinueUnsupportedMode) {
+        _errorMessage =
+            'Continue session requires Direct Mode on the backend: ${e.message}';
+      } else if (e.isShopAccessDenied) {
+        _errorMessage =
+            'Shop access denied (403 AiLiveShopAccessDenied403): ${e.message}';
+      } else if (e.isProviderUnavailable) {
+        _errorMessage =
+            'Live voice provider unavailable (${e.statusCode}): ${e.message}. Please retry.';
+      } else {
+        _errorMessage = e.displayMessage;
+      }
+      notifyListeners();
+      return false;
+    } catch (e) {
+      _callState = AiLiveCallState.idle;
+      _isResumingCall = false;
+      _errorMessage = 'Failed to continue AI Live session: $e';
+      _debugLog.error('Continue session exception', detail: '$e');
+      notifyListeners();
+      return false;
+    }
+
+    return _connectLiveKitRoom(session);
+  }
+
+  Future<bool> _connectLiveKitRoom(StartSessionResponse session) async {
     _activeSession = session;
+    _currentSessionCode = session.sessionCode;
+    if (session.hasTitle) {
+      _currentSessionTitle = session.title;
+    }
+    _currentSessionLanguageCode = session.languageCode;
+    _currentDefaultShopId = session.defaultShopId;
+    _currentShops = session.shops;
     _remainingSeconds = session.maxDurationSeconds;
     _callState = AiLiveCallState.connectingRoom;
     notifyListeners();
 
-    // 3. Create & connect LiveKit Room (§5.2 step 3)
+    // Create & connect LiveKit Room (§5.2 step 3)
     try {
       final room = Room(
         roomOptions: const RoomOptions(
@@ -223,11 +481,16 @@ class AiLiveController extends ChangeNotifier {
       _room = room;
 
       // Register live caption text stream handler BEFORE connect (§5.2 & §5.3)
-      room.registerTextStreamHandler('lk.transcription', _handleTranscriptionStream);
+      room.registerTextStreamHandler(
+        'lk.transcription',
+        _handleTranscriptionStream,
+      );
       _attachRoomListeners(room);
 
       _debugLog.livekit(
-        'Connecting to LiveKit room',
+        session.isResumed
+            ? 'Connecting to resumed LiveKit room (r${session.segmentNo ?? 2})'
+            : 'Connecting to LiveKit room',
         detail: '${session.roomName} @ ${session.livekitUrl}',
       );
 
@@ -259,13 +522,14 @@ class AiLiveController extends ChangeNotifier {
         _debugLog.livekit('Connected to LiveKit room; waiting for AI agent...');
       }
 
+      _isResumingCall = false;
       _startCountdownTimer();
       notifyListeners();
       return true;
     } catch (e) {
       _debugLog.error('LiveKit connect failed', detail: '$e');
       await _cleanupRoom();
-      // Best-effort close the newly created session so user is not stuck in 409
+      // Best-effort close the newly created/resumed session so user is not stuck in 409
       try {
         await _api.endAiLiveSession(
           sessionCode: session.sessionCode,
@@ -273,13 +537,259 @@ class AiLiveController extends ChangeNotifier {
           languageCode: session.languageCode,
         );
       } catch (endErr) {
-        _debugLog.error('Cleanup /end failed after connect error', detail: '$endErr');
+        _debugLog.error(
+          'Cleanup /end failed after connect error',
+          detail: '$endErr',
+        );
       }
       _activeSession = null;
+      _isResumingCall = false;
       _callState = AiLiveCallState.idle;
       _errorMessage = 'Could not connect to LiveKit voice room: $e';
       notifyListeners();
       return false;
+    }
+  }
+
+  /// Step 2c: Sends a typed text message directly over LiveKit (`topic: "lk.chat"`)
+  /// during an active call. Accepted text is echoed back as `ai_live.ui` transcript
+  /// (`speaker: "user"`) and deduplicated against the optimistic bubble.
+  Future<bool> sendLiveTextMessage(String rawText) async {
+    final trimmed = rawText.trim();
+    if (trimmed.isEmpty) return false;
+
+    final language = _activeSession?.languageCode ?? _currentSessionLanguageCode;
+    if (trimmed.length > liveTextInputMaxChars) {
+      _lastTextRejection = TextInputRejectedEvent(
+        sessionCode: _activeSession?.sessionCode,
+        code: 'TEXT_INPUT_TOO_LONG',
+        message: language == 'KH'
+            ? 'សាររបស់អ្នកវែងពេក។ សូមសរសេរមិនលើសពី $liveTextInputMaxChars តួអក្សរ។'
+            : 'Your message is too long. Please keep messages under $liveTextInputMaxChars characters.',
+        maxChars: liveTextInputMaxChars,
+        languageCode: language,
+      );
+      notifyListeners();
+      return false;
+    }
+
+    final localParticipant = _room?.localParticipant;
+    if (_liveTextSender == null && (!isLiveConnected || localParticipant == null)) {
+      _errorMessage = 'Cannot send live text: voice room is not connected.';
+      notifyListeners();
+      return false;
+    }
+
+    _lastTextRejection = null;
+    _errorMessage = null;
+    _isSendingText = true;
+
+    final pendingId = 'pending-chat-${DateTime.now().microsecondsSinceEpoch}';
+    final pendingKey = 'user::$pendingId';
+    _captions.add(
+      LiveCaption(
+        segmentId: pendingId,
+        speaker: 'user',
+        text: trimmed,
+        isFinal: false,
+        timestamp: DateTime.now(),
+      ),
+    );
+    _feedEntries.add(_FeedEntry.caption(pendingKey));
+    notifyListeners();
+
+    try {
+      if (_liveTextSender != null) {
+        await _liveTextSender(trimmed, chatTextTopic);
+      } else {
+        await localParticipant!.sendText(
+          trimmed,
+          options: SendTextOptions(topic: chatTextTopic),
+        );
+      }
+      _debugLog.livekit(
+        'Sent lk.chat text',
+        detail: trimmed.length > 80 ? '${trimmed.substring(0, 80)}...' : trimmed,
+      );
+      _isSendingText = false;
+      notifyListeners();
+      return true;
+    } catch (e) {
+      _removeCaptionBySegmentId(pendingId, speaker: 'user');
+      _isSendingText = false;
+      _errorMessage = 'Failed to send live text message: $e';
+      _debugLog.error('LiveKit sendText(lk.chat) failed', detail: '$e');
+      notifyListeners();
+      return false;
+    }
+  }
+
+  /// Step 3c: Sends a text message over REST (`POST /api/v18/public/ai-live-session/message`)
+  /// without opening a LiveKit voice room. Starts a new session if no `sessionCode`
+  /// is active, or continues the existing finished session with prior history.
+  Future<SendTextMessageResponse?> sendRestTextMessage({
+    required String message,
+    String? sessionCode,
+    String? languageCode,
+    int? shopId,
+  }) async {
+    if (isInCall || _isSendingText) return null;
+    final trimmed = message.trim();
+    if (trimmed.isEmpty) return null;
+
+    final resolvedLang = languageCode ?? _currentSessionLanguageCode ?? 'KH';
+    if (trimmed.length > restTextChatMaxChars) {
+      _lastTextRejection = TextInputRejectedEvent(
+        sessionCode: sessionCode ?? _currentSessionCode,
+        code: 'TEXT_INPUT_TOO_LONG',
+        message: resolvedLang == 'KH'
+            ? 'សាររបស់អ្នកវែងពេក។ សូមសរសេរមិនលើសពី $restTextChatMaxChars តួអក្សរ។'
+            : 'Your message is too long. Please keep messages under $restTextChatMaxChars characters.',
+        maxChars: restTextChatMaxChars,
+        languageCode: resolvedLang,
+      );
+      notifyListeners();
+      return null;
+    }
+
+    final targetSessionCode = (sessionCode != null && sessionCode.trim().isNotEmpty)
+        ? sessionCode.trim()
+        : _currentSessionCode;
+
+    _errorMessage = null;
+    _lastTextRejection = null;
+    _lastEndResponse = null;
+    _isSendingText = true;
+
+    final pendingId = 'pending-rest-${DateTime.now().microsecondsSinceEpoch}';
+    final pendingKey = 'user::$pendingId';
+    _captions.add(
+      LiveCaption(
+        segmentId: pendingId,
+        speaker: 'user',
+        text: trimmed,
+        isFinal: false,
+        timestamp: DateTime.now(),
+      ),
+    );
+    _feedEntries.add(_FeedEntry.caption(pendingKey));
+    notifyListeners();
+
+    try {
+      final response = await _api.sendAiLiveTextMessage(
+        message: trimmed,
+        sessionCode: targetSessionCode,
+        languageCode: languageCode,
+        ecomShopChanelId: shopId,
+      );
+
+      _currentSessionCode = response.sessionCode;
+      if (response.hasTitle) {
+        _currentSessionTitle = response.title;
+      }
+      _currentSessionLanguageCode = response.languageCode;
+      _currentDefaultShopId = response.defaultShopId;
+      _currentShops = response.shops;
+      _lastCompletedSessionCode = response.sessionCode;
+
+      // Finalize optimistic user turn in place
+      final userTurn = response.userTurn;
+      final pendingIdx = _captions.indexWhere(
+        (c) => c.segmentId == pendingId && c.speaker == 'user',
+      );
+      if (pendingIdx != -1) {
+        _captions[pendingIdx] = _captions[pendingIdx].copyWith(
+          text: userTurn.text.isNotEmpty ? userTurn.text : trimmed,
+          isFinal: true,
+          timestamp: userTurn.createdAt ?? DateTime.now(),
+          sequenceNo: userTurn.sequenceNo > 0 ? userTurn.sequenceNo : null,
+        );
+      }
+
+      // Append assistant turn + any returned charts
+      final assistantTurn = response.assistantTurn;
+      final asstSegId =
+          'rest-seq-${assistantTurn.sequenceNo}-${assistantTurn.id}';
+      _captions.add(
+        LiveCaption(
+          segmentId: asstSegId,
+          speaker: 'assistant',
+          text: assistantTurn.text,
+          isFinal: true,
+          timestamp: assistantTurn.createdAt ?? DateTime.now(),
+          sequenceNo:
+              assistantTurn.sequenceNo > 0 ? assistantTurn.sequenceNo : null,
+        ),
+      );
+      _feedEntries.add(_FeedEntry.caption('assistant::$asstSegId'));
+
+      for (final chart in assistantTurn.charts) {
+        final resolvedChart = chart.chartId.isNotEmpty
+            ? chart
+            : AiLiveChart(
+                chartId:
+                    'rest-chart-${assistantTurn.sequenceNo}-${_charts.length}',
+                intentName: chart.intentName,
+                chartType: chart.chartType,
+                title: chart.title,
+                subtitle: chart.subtitle,
+                currency: chart.currency,
+                languageCode: chart.languageCode,
+                library: chart.library,
+                option: chart.option,
+                timestampMs: chart.timestampMs,
+              );
+        final existingIdx = _charts.indexWhere(
+          (c) => c.chartId == resolvedChart.chartId,
+        );
+        if (existingIdx != -1) {
+          _charts[existingIdx] = resolvedChart;
+        } else {
+          _charts.add(resolvedChart);
+          _feedEntries.add(_FeedEntry.chart(resolvedChart.chartId));
+        }
+      }
+
+      _debugLog.info(
+        response.isNewSession
+            ? 'Started new AI text session'
+            : 'Continued AI text session',
+        detail:
+            'session=${response.sessionCode}, turns=${userTurn.sequenceNo}/${assistantTurn.sequenceNo}, charts=${assistantTurn.charts.length}',
+      );
+
+      _isSendingText = false;
+      notifyListeners();
+      onRestMessageCompleted?.call(response);
+      return response;
+    } on ApiException catch (e) {
+      _removeCaptionBySegmentId(pendingId, speaker: 'user');
+      _isSendingText = false;
+      if (e.isTextInputRejected) {
+        _lastTextRejection = TextInputRejectedEvent(
+          sessionCode: targetSessionCode,
+          code: e.devcode ?? 'TEXT_INPUT_REJECTED',
+          message: e.message,
+          languageCode: resolvedLang,
+        );
+      } else if (e.isActiveSessionUseLiveChat) {
+        _errorMessage =
+            'This session currently has an active voice call (409 AiLiveSessionActiveUseLiveChat409). Send text in the live call or end the call first.';
+      } else if (e.isSessionNotResumable) {
+        _errorMessage =
+            'This session cannot be continued (only COMPLETED or EXPIRED sessions are resumable): ${e.message}';
+      } else {
+        _errorMessage = e.displayMessage;
+      }
+      notifyListeners();
+      return null;
+    } catch (e) {
+      _removeCaptionBySegmentId(pendingId, speaker: 'user');
+      _isSendingText = false;
+      _errorMessage = 'Failed to send text message: $e';
+      _debugLog.error('POST /message exception', detail: '$e');
+      notifyListeners();
+      return null;
     }
   }
 
@@ -330,10 +840,19 @@ class AiLiveController extends ChangeNotifier {
         _hasSessionConflict = false;
       }
 
+      final pendingContinueCode = _conflictContinueSessionCode;
+      _conflictContinueSessionCode = null;
       _isRecoveringConflict = false;
       notifyListeners();
 
       if (retryStart) {
+        if (pendingContinueCode != null && pendingContinueCode.isNotEmpty) {
+          return await continueCall(
+            sessionCode: pendingContinueCode,
+            languageCode: languageCode,
+            shopId: shopId,
+          );
+        }
         return await startCall(languageCode: languageCode, shopId: shopId);
       }
       return true;
@@ -420,7 +939,18 @@ class AiLiveController extends ChangeNotifier {
       }
     }
 
+    if (session != null && session.sessionCode.isNotEmpty) {
+      _currentSessionCode = session.sessionCode;
+      if (session.hasTitle) {
+        _currentSessionTitle = session.title;
+      }
+      _currentSessionLanguageCode = session.languageCode;
+      _currentDefaultShopId = session.defaultShopId;
+      _currentShops = session.shops;
+    }
+
     _activeSession = null;
+    _isResumingCall = false;
     _isUserSpeaking = false;
     _isAgentSpeaking = false;
     _agentIdentity = null;
@@ -614,11 +1144,53 @@ class AiLiveController extends ChangeNotifier {
       _handleUiTranscriptPayload(payload, timestampMs: timestampMs);
     } else if (type == 'chart') {
       _handleUiChartPayload(payload, timestampMs: timestampMs);
+    } else if (type == 'text_input_rejected') {
+      _handleUiTextInputRejectedPayload(payload, timestampMs: timestampMs);
     } else {
       _debugLog.livekit(
         'Ignored ai_live.ui packet',
         detail: 'type=${type ?? "null"}',
       );
+    }
+  }
+
+  void _handleUiTextInputRejectedPayload(
+    Map<String, dynamic> payload, {
+    int? timestampMs,
+  }) {
+    final event = TextInputRejectedEvent.fromJson(
+      payload,
+      timestampMs: timestampMs,
+    );
+    _removeLatestPendingChatCaption();
+    _lastTextRejection = event;
+    _debugLog.error(
+      'ai_live.ui text_input_rejected (${event.code})',
+      detail: event.message,
+    );
+    notifyListeners();
+  }
+
+  void _removeCaptionBySegmentId(String segmentId, {required String speaker}) {
+    final idx = _captions.indexWhere(
+      (c) => c.segmentId == segmentId && c.speaker == speaker,
+    );
+    if (idx != -1) {
+      _captions.removeAt(idx);
+    }
+    final key = '$speaker::$segmentId';
+    _feedEntries.removeWhere((e) => !e.isChart && e.key == key);
+  }
+
+  void _removeLatestPendingChatCaption() {
+    for (var i = _captions.length - 1; i >= 0; i--) {
+      final candidate = _captions[i];
+      if (candidate.speaker == 'user' &&
+          !candidate.isFinal &&
+          candidate.segmentId.startsWith('pending-chat-')) {
+        _removeCaptionBySegmentId(candidate.segmentId, speaker: 'user');
+        return;
+      }
     }
   }
 
@@ -659,7 +1231,8 @@ class AiLiveController extends ChangeNotifier {
       }
     }
 
-    // 2. Deduplicate against a recent lk.transcription caption from same speaker
+    // 2. Deduplicate against a recent lk.transcription caption or optimistic
+    // lk.chat pending user bubble from the same speaker
     final normalizedIncoming = _normalizeCaptionText(text);
     for (var i = _captions.length - 1; i >= 0 && i >= _captions.length - 4; i--) {
       final candidate = _captions[i];
@@ -667,6 +1240,28 @@ class AiLiveController extends ChangeNotifier {
           candidate.sequenceNo == null &&
           _normalizeCaptionText(candidate.text) == normalizedIncoming) {
         _captions[i] = candidate.copyWith(
+          text: text,
+          isFinal: true,
+          timestamp: now,
+          sequenceNo: sequenceNo,
+        );
+        notifyListeners();
+        return;
+      }
+    }
+
+    // 2b. If an optimistic lk.chat user bubble was redacted (e.g. [REDACTED]),
+    // replace the oldest unconfirmed pending-chat bubble in place to avoid duplicates
+    if (speaker == 'user') {
+      final pendingIdx = _captions.indexWhere(
+        (c) =>
+            c.speaker == 'user' &&
+            !c.isFinal &&
+            c.sequenceNo == null &&
+            c.segmentId.startsWith('pending-chat-'),
+      );
+      if (pendingIdx != -1) {
+        _captions[pendingIdx] = _captions[pendingIdx].copyWith(
           text: text,
           isFinal: true,
           timestamp: now,

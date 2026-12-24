@@ -358,4 +358,194 @@ void main() {
       minuteCtrl.dispose();
     },
   );
+
+  testWidgets(
+    'Processing card shows ETA range then transitions to Almost done… on poll',
+    (tester) async {
+      tester.view.physicalSize = const Size(420, 860);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      SharedPreferences.setMockInitialValues({
+        'api_base_url': 'http://127.0.0.1:8000',
+        'access_token': 'acc-minute',
+        'refresh_token': 'ref-minute',
+        'language_code': 'EN',
+      });
+      final prefs = await SharedPreferences.getInstance();
+      final storage = StorageService(prefs);
+      final debugLog = DebugLogStore();
+
+      var elapsed = 6;
+      var remaining = 113;
+
+      final mockClient = MockClient((req) async {
+        switch ('${req.method} ${req.url.path}') {
+          case 'GET /api/v19/public/meeting-status/get-list':
+          case 'GET /api/v19/public/ai-processing-job-status/get-list':
+            return _utf8Json({
+              'messages': {
+                'devcode': 'MT200',
+                'text': 'Success',
+                'data': {'results': []},
+              },
+            });
+          case 'GET /api/v19/public/meeting/get-list':
+            return _utf8Json({
+              'data': {
+                'next': null,
+                'previous': null,
+                'count': 1,
+                'results': [
+                  {
+                    'id': 15,
+                    'title': 'Weekly Product Sync',
+                    'audio_file_path': 'meeting/audio_file/42/8a9f.m4a',
+                    'audio_mime_type': 'audio/mp4',
+                    'audio_file_size_bytes': 12450000,
+                    'duration_seconds': 1820,
+                    'meeting_status_ref': {'id': 3, 'code': 'PROCESSING'},
+                    'meeting_status': {
+                      'id': 3,
+                      'name': 'Processing',
+                      'language_code': 'EN',
+                    },
+                    'task_count': 0,
+                    'note_count': 0,
+                    'created_at': '2026-12-17T09:00:00',
+                  },
+                ],
+              },
+            });
+          case 'GET /api/v19/public/meeting/get-detail':
+            return _utf8Json({
+              'messages': {
+                'devcode': 'MT200',
+                'text': 'Success',
+                'data': {
+                  'id': 15,
+                  'created_by_id': 42,
+                  'title': 'Weekly Product Sync',
+                  'audio_file_path': 'meeting/audio_file/42/8a9f.m4a',
+                  'audio_mime_type': 'audio/mp4',
+                  'audio_file_size_bytes': 12450000,
+                  'duration_seconds': 1820,
+                  'waveform_peaks': [],
+                  'meeting_status_ref': {'id': 3, 'code': 'PROCESSING'},
+                  'meeting_status': {
+                    'id': 3,
+                    'name': 'Processing',
+                    'language_code': 'EN',
+                  },
+                  'speakers': [],
+                  'latest_job': {
+                    'id': 10,
+                    'external_job_id': 'celery-f7c2',
+                    'stt_model': 'gemini-transcribe-1',
+                    'llm_model': 'claude-sonnet-4-5',
+                    'ai_processing_job_status_ref': {'id': 2, 'code': 'RUNNING'},
+                    'ai_processing_job_status': {
+                      'id': 2,
+                      'name': 'Running',
+                      'language_code': 'EN',
+                    },
+                    'attempt_count': 1,
+                    'billed_audio_seconds': 0,
+                    'created_at': '2026-12-17T09:00:10',
+                    'estimated_min_seconds': 69,
+                    'estimated_max_seconds': 119,
+                    'elapsed_seconds': elapsed,
+                    'estimated_remaining_seconds': remaining,
+                  },
+                  'counts': {
+                    'transcript_segments': 0,
+                    'tasks': 0,
+                    'notes': 0,
+                    'has_next_meeting': false,
+                  },
+                },
+              },
+            });
+          case 'GET /api/v19/public/meeting/get-status':
+            elapsed = 72;
+            remaining = 47;
+            return _utf8Json({
+              'messages': {
+                'devcode': 'MT200',
+                'text': 'Success',
+                'data': {
+                  'meeting_id': 15,
+                  'status_code': 'PROCESSING',
+                  'job': {
+                    'id': 10,
+                    'external_job_id': 'celery-f7c2',
+                    'stt_model': 'gemini-transcribe-1',
+                    'llm_model': 'claude-sonnet-4-5',
+                    'ai_processing_job_status_ref': {'id': 2, 'code': 'RUNNING'},
+                    'ai_processing_job_status': {
+                      'id': 2,
+                      'name': 'Running',
+                      'language_code': 'EN',
+                    },
+                    'attempt_count': 1,
+                    'billed_audio_seconds': 0,
+                    'created_at': '2026-12-17T09:00:10',
+                    'estimated_min_seconds': 69,
+                    'estimated_max_seconds': 119,
+                    'elapsed_seconds': elapsed,
+                    'estimated_remaining_seconds': remaining,
+                  },
+                },
+              },
+            });
+          default:
+            return http.Response('{}', 200);
+        }
+      });
+
+      final api = KhemraApiClient(
+        storage: storage,
+        debugLog: debugLog,
+        httpClient: mockClient,
+      );
+      final auth = AuthController(storage: storage, api: api, debugLog: debugLog);
+      final minuteCtrl = MinuteTrackerController(api: api, debugLog: debugLog);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: KhemraTheme.build(),
+          home: MinuteTrackerScreen(
+            authController: auth,
+            minuteController: minuteCtrl,
+            debugLog: debugLog,
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      await tester.tap(find.text('Weekly Product Sync'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(find.text('Estimated time: ~1–2 min'), findsOneWidget);
+      expect(find.text('Elapsed 00:06'), findsOneWidget);
+
+      await tester.tap(find.text('Check Now'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(find.text('Almost done…'), findsOneWidget);
+      expect(find.text('Elapsed 01:12'), findsOneWidget);
+
+      // Navigate away cleanly to cancel periodic polling timer.
+      await tester.pageBack();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      auth.dispose();
+      minuteCtrl.dispose();
+    },
+  );
 }

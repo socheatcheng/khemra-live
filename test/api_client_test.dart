@@ -437,6 +437,194 @@ void main() {
       expect(list.results.single.title, 'សង្ខេបការលក់ប្រចាំខែ');
       expect(list.results.single.statusName, 'បានបញ្ចប់');
     });
+
+    test('AI Live continue session parses Direct Mode resume payload and error codes', () async {
+      await storage.saveTokens(accessToken: 'acc-cont', refreshToken: 'ref-cont');
+
+      final mockClient = MockClient((req) async {
+        expect(req.url.path, '/api/v18/public/ai-live-session/continue');
+        final body = jsonDecode(req.body) as Map<String, dynamic>;
+        if (body['session_code'] == 'not-resumable-01') {
+          return http.Response(
+            jsonEncode({
+              'errors': {
+                'devcode': 'AiLiveSessionNotResumable400',
+                'text': 'Session is FAILED and cannot be resumed.',
+              },
+            }),
+            400,
+          );
+        }
+        expect(body['session_code'], '550e8400-e29b-41d4-a716-446655440000');
+        expect(body['language_code'], 'KH');
+        expect(body['ecom_shop_chanel_id'], 12);
+        return http.Response(
+          jsonEncode({
+            'messages': {
+              'devcode': 'AiLiveSessionContinue200',
+              'text': 'AI live session continued successfully.',
+              'data': {
+                'session_code': '550e8400-e29b-41d4-a716-446655440000',
+                'room_name': 'khemra-ai-live-550e8400-e29b-41d4-a716-446655440000-r2',
+                'room_token': 'lk-jwt-r2',
+                'livekit_url': 'wss://example.livekit.cloud',
+                'max_duration_seconds': 900,
+                'language_code': 'KH',
+                'provider_used': 'direct',
+                'default_shop_id': 12,
+                'shops': [
+                  {'id': 12, 'name': 'Khemra Mart', 'role': 'SHOP_OWNER'},
+                ],
+                'is_resumed': true,
+                'segment_no': 2,
+                'sequence_offset': 14,
+                'title': 'Monthly Sales Review',
+              },
+            },
+          }),
+          200,
+        );
+      });
+
+      final api = KhemraApiClient(
+        storage: storage,
+        debugLog: debugLog,
+        httpClient: mockClient,
+      );
+
+      final resumed = await api.continueAiLiveSession(
+        sessionCode: '550e8400-e29b-41d4-a716-446655440000',
+        languageCode: 'KH',
+        ecomShopChanelId: 12,
+      );
+      expect(resumed.isResumed, isTrue);
+      expect(resumed.segmentNo, 2);
+      expect(resumed.sequenceOffset, 14);
+      expect(resumed.title, 'Monthly Sales Review');
+      expect(resumed.roomName, endsWith('-r2'));
+      expect(resumed.shops.single.name, 'Khemra Mart');
+
+      await expectLater(
+        () => api.continueAiLiveSession(sessionCode: 'not-resumable-01'),
+        throwsA(
+          isA<ApiException>().having(
+            (e) => e.isSessionNotResumable,
+            'isSessionNotResumable',
+            isTrue,
+          ),
+        ),
+      );
+    });
+
+    test('AI Live REST text message parses new/continued turns, charts, and 409 live-chat error', () async {
+      await storage.saveTokens(accessToken: 'acc-msg', refreshToken: 'ref-msg');
+
+      final mockClient = MockClient((req) async {
+        expect(req.url.path, '/api/v18/public/ai-live-session/message');
+        final body = jsonDecode(req.body) as Map<String, dynamic>;
+        if (body['session_code'] == 'active-live-call') {
+          return http.Response(
+            jsonEncode({
+              'errors': {
+                'devcode': 'AiLiveSessionActiveUseLiveChat409',
+                'text': 'Session is active; use lk.chat.',
+              },
+            }),
+            409,
+          );
+        }
+        final isNew = !body.containsKey('session_code');
+        return http.Response.bytes(
+          utf8.encode(
+            jsonEncode({
+              'messages': {
+                'devcode': 'AiLiveTextMessage200',
+                'text': 'AI text message processed successfully.',
+                'data': {
+                  'session_code': '550e8400-e29b-41d4-a716-446655440000',
+                  'is_new_session': isNew,
+                  'title': 'Monthly Sales Review',
+                  'language_code': 'KH',
+                  'default_shop_id': 12,
+                  'shops': [
+                    {'id': 12, 'name': 'Khemra Mart', 'role': 'SHOP_OWNER'},
+                  ],
+                  'user_turn': {
+                    'id': 15,
+                    'sequence_no': 15,
+                    'speaker': 'user',
+                    'text': body['message'],
+                    'language_code': 'KH',
+                    'timestamp_ms': null,
+                    'charts': null,
+                    'created_at': '2026-12-22T09:40:00',
+                  },
+                  'assistant_turn': {
+                    'id': 16,
+                    'sequence_no': 16,
+                    'speaker': 'assistant',
+                    'text': 'ការលក់សរុបខែនេះគឺ ៣០០.០០ ដុល្លារ។',
+                    'language_code': 'KH',
+                    'timestamp_ms': null,
+                    'charts': [
+                      {
+                        'chart_id': 'chart-msg-1',
+                        'intent_name': 'sales_summary',
+                        'chart_type': 'bar',
+                        'title': 'ការលក់តាមហាង',
+                        'library': 'echarts',
+                        'option': {
+                          'xAxis': {'type': 'category', 'data': ['Khemra Mart']},
+                          'yAxis': {'type': 'value'},
+                          'series': [
+                            {'type': 'bar', 'data': [300.0]},
+                          ],
+                        },
+                      },
+                    ],
+                    'created_at': '2026-12-22T09:40:01',
+                  },
+                },
+              },
+            }),
+          ),
+          200,
+          headers: const {'content-type': 'application/json; charset=utf-8'},
+        );
+      });
+
+      final api = KhemraApiClient(
+        storage: storage,
+        debugLog: debugLog,
+        httpClient: mockClient,
+      );
+
+      final res = await api.sendAiLiveTextMessage(
+        message: 'តើខែនេះហាងខ្ញុំលក់បានប៉ុន្មាន?',
+        languageCode: 'KH',
+      );
+      expect(res.isNewSession, isTrue);
+      expect(res.sessionCode, '550e8400-e29b-41d4-a716-446655440000');
+      expect(res.userTurn.sequenceNo, 15);
+      expect(res.assistantTurn.sequenceNo, 16);
+      expect(res.assistantTurn.charts.single.title, 'ការលក់តាមហាង');
+
+      await expectLater(
+        () => api.sendAiLiveTextMessage(
+          message: 'Hello',
+          sessionCode: 'active-live-call',
+        ),
+        throwsA(
+          isA<ApiException>()
+              .having(
+                (e) => e.isActiveSessionUseLiveChat,
+                'isActiveSessionUseLiveChat',
+                isTrue,
+              )
+              .having((e) => e.isSessionConflict, 'isSessionConflict', isFalse),
+        ),
+      );
+    });
   });
 
   group('AiLiveController', () {
@@ -718,6 +906,198 @@ void main() {
       controller.resetConversationView();
       expect(controller.charts, isEmpty);
       expect(controller.feedItems, isEmpty);
+      controller.dispose();
+    });
+
+    test('Sends lk.chat live text, deduplicates ai_live.ui echo, and handles text_input_rejected', () async {
+      final sentMessages = <(String, String)>[];
+      final api = KhemraApiClient(storage: storage, debugLog: debugLog);
+      final controller = AiLiveController(
+        api: api,
+        debugLog: debugLog,
+        liveTextSender: (text, topic) async {
+          sentMessages.add((text, topic));
+        },
+      );
+
+      // Enforces 500-char limit locally
+      final tooLong = await controller.sendLiveTextMessage('a' * 501);
+      expect(tooLong, isFalse);
+      expect(controller.lastTextRejection?.code, 'TEXT_INPUT_TOO_LONG');
+      expect(controller.lastTextRejection?.maxChars, 500);
+      expect(sentMessages, isEmpty);
+
+      // Sends accepted message over lk.chat with optimistic bubble
+      final sent = await controller.sendLiveTextMessage('Show my sales');
+      expect(sent, isTrue);
+      expect(sentMessages.single, ('Show my sales', 'lk.chat'));
+      expect(controller.captions.length, 1);
+      expect(controller.captions.single.isFinal, isFalse);
+
+      // Matching ai_live.ui transcript replaces optimistic bubble in place (no duplicate)
+      controller.handleUiDataPacket(
+        utf8.encode(
+          jsonEncode({
+            'version': 1,
+            'type': 'transcript',
+            'session_code': 'sess-live-1',
+            'sequence_no': 3,
+            'speaker': 'user',
+            'text': 'Show my sales',
+            'language_code': 'EN',
+            'timestamp_ms': 12000,
+          }),
+        ),
+        topic: AiLiveController.uiDataTopic,
+      );
+      expect(controller.captions.length, 1);
+      expect(controller.captions.single.isFinal, isTrue);
+      expect(controller.captions.single.sequenceNo, 3);
+
+      // Sends another message that gets rejected via ai_live.ui text_input_rejected
+      final sent2 = await controller.sendLiveTextMessage('สวัสดี');
+      expect(sent2, isTrue);
+      expect(controller.captions.length, 2);
+
+      controller.handleUiDataPacket(
+        utf8.encode(
+          jsonEncode({
+            'version': 1,
+            'type': 'text_input_rejected',
+            'session_code': 'sess-live-1',
+            'code': 'TEXT_INPUT_UNSUPPORTED_LANGUAGE',
+            'message': 'Only Khmer and English are supported.',
+            'language_code': 'EN',
+            'timestamp_ms': 14000,
+          }),
+        ),
+        topic: AiLiveController.uiDataTopic,
+      );
+
+      // Optimistic bubble for rejected message is removed and notice is exposed
+      expect(controller.captions.length, 1);
+      expect(
+        controller.lastTextRejection?.code,
+        'TEXT_INPUT_UNSUPPORTED_LANGUAGE',
+      );
+      expect(
+        controller.lastTextRejection?.message,
+        'Only Khmer and English are supported.',
+      );
+
+      controller.dispose();
+    });
+
+    test('REST text chat starts and continues a session and handles TEXT_INPUT_* guardrails', () async {
+      await storage.saveTokens(accessToken: 'acc-rest', refreshToken: 'ref-rest');
+      final receivedSessionCodes = <String?>[];
+
+      final mockClient = MockClient((req) async {
+        expect(req.url.path, '/api/v18/public/ai-live-session/message');
+        final body = jsonDecode(req.body) as Map<String, dynamic>;
+        receivedSessionCodes.add(body['session_code']?.toString());
+
+        if (body['message'] == 'blocked prompt') {
+          return http.Response(
+            jsonEncode({
+              'errors': {
+                'devcode': 'TEXT_INPUT_BLOCKED',
+                'text': 'Message blocked by safety filter.',
+              },
+            }),
+            400,
+          );
+        }
+
+        final turnBase = receivedSessionCodes.length * 2 - 1;
+        return http.Response(
+          jsonEncode({
+            'messages': {
+              'devcode': 'AiLiveTextMessage200',
+              'text': 'OK',
+              'data': {
+                'session_code': 'sess-text-001',
+                'is_new_session': body['session_code'] == null,
+                'title': 'Sales Q&A',
+                'language_code': 'EN',
+                'default_shop_id': 12,
+                'shops': [
+                  {'id': 12, 'name': 'Khemra Mart', 'role': 'SHOP_OWNER'},
+                ],
+                'user_turn': {
+                  'id': turnBase,
+                  'sequence_no': turnBase,
+                  'speaker': 'user',
+                  'text': body['message'],
+                  'language_code': 'EN',
+                },
+                'assistant_turn': {
+                  'id': turnBase + 1,
+                  'sequence_no': turnBase + 1,
+                  'speaker': 'assistant',
+                  'text': 'Sales total \$500.',
+                  'language_code': 'EN',
+                  'charts': [
+                    {
+                      'chart_id': 'rest-chart-$turnBase',
+                      'intent_name': 'sales_summary',
+                      'chart_type': 'bar',
+                      'title': 'Sales Overview',
+                      'library': 'echarts',
+                      'option': {
+                        'xAxis': {'type': 'category', 'data': ['Mart']},
+                        'yAxis': {'type': 'value'},
+                        'series': [
+                          {'type': 'bar', 'data': [500]},
+                        ],
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          }),
+          200,
+        );
+      });
+
+      final api = KhemraApiClient(
+        storage: storage,
+        debugLog: debugLog,
+        httpClient: mockClient,
+      );
+      final controller = AiLiveController(api: api, debugLog: debugLog);
+
+      // 1. First REST text message starts a new session
+      final first = await controller.sendRestTextMessage(
+        message: 'How are sales?',
+        languageCode: 'EN',
+      );
+      expect(first, isNotNull);
+      expect(receivedSessionCodes.first, isNull);
+      expect(controller.currentSessionCode, 'sess-text-001');
+      expect(controller.currentSessionTitle, 'Sales Q&A');
+      expect(controller.captions.length, 2);
+      expect(controller.charts.length, 1);
+
+      // 2. Second REST text message continues the same session automatically
+      final second = await controller.sendRestTextMessage(
+        message: 'Compare with last week',
+        languageCode: 'EN',
+      );
+      expect(second, isNotNull);
+      expect(receivedSessionCodes[1], 'sess-text-001');
+      expect(controller.captions.length, 4);
+
+      // 3. Guardrail rejection removes optimistic bubble and sets lastTextRejection
+      final blocked = await controller.sendRestTextMessage(
+        message: 'blocked prompt',
+        languageCode: 'EN',
+      );
+      expect(blocked, isNull);
+      expect(controller.captions.length, 4);
+      expect(controller.lastTextRejection?.code, 'TEXT_INPUT_BLOCKED');
+
       controller.dispose();
     });
   });

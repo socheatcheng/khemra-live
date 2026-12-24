@@ -835,5 +835,60 @@ void main() {
 
       ctrl.dispose();
     });
+
+    test('AiProcessingJob parses ETA range fields and transitions to Almost done…', () {
+      final running = AiProcessingJob.fromJson({
+        'id': 10,
+        'external_job_id': 'celery-f7c2',
+        'stt_model': 'gemini-transcribe-1',
+        'llm_model': 'claude-sonnet-4-5',
+        'ai_processing_job_status_ref': {'id': 2, 'code': 'RUNNING'},
+        'ai_processing_job_status': {'id': 2, 'name': 'Running'},
+        'attempt_count': 1,
+        'billed_audio_seconds': 0,
+        'created_at': '2026-12-17T09:00:10',
+        'estimated_min_seconds': 69,
+        'estimated_max_seconds': 119,
+        'elapsed_seconds': 6,
+        'estimated_remaining_seconds': 113,
+      });
+
+      expect(running.estimatedMinSeconds, 69);
+      expect(running.estimatedMaxSeconds, 119);
+      expect(running.elapsedSeconds, 6);
+      expect(running.estimatedRemainingSeconds, 113);
+      expect(running.hasEta, isTrue);
+      expect(running.isAlmostDone, isFalse);
+      expect(running.estimatedTimeLabel, 'Estimated time: ~1–2 min');
+      expect(running.estimatedProgress, closeTo(6 / 69, 0.001));
+
+      final pastMin = AiProcessingJob.fromJson({
+        'id': 10,
+        'external_job_id': 'celery-f7c2',
+        'ai_processing_job_status_ref': {'id': 2, 'code': 'RUNNING'},
+        'estimated_min_seconds': 69,
+        'estimated_max_seconds': 119,
+        'elapsed_seconds': 75,
+        'estimated_remaining_seconds': 44,
+      });
+
+      expect(pastMin.isAlmostDone, isTrue);
+      expect(pastMin.estimatedTimeLabel, 'Almost done…');
+      expect(pastMin.estimatedProgress, isNull);
+
+      final succeeded = AiProcessingJob.fromJson({
+        'id': 10,
+        'external_job_id': 'celery-f7c2',
+        'ai_processing_job_status_ref': {'id': 3, 'code': 'SUCCEEDED'},
+        'estimated_min_seconds': null,
+        'estimated_max_seconds': null,
+        'elapsed_seconds': null,
+        'estimated_remaining_seconds': null,
+      });
+
+      expect(succeeded.isTerminal, isTrue);
+      expect(succeeded.hasEta, isFalse);
+      expect(succeeded.estimatedTimeLabel, isNull);
+    });
   });
 }

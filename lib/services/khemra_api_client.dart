@@ -26,6 +26,7 @@ class KhemraApiClient {
   VoidCallback? _onSessionExpired;
 
   static const Duration _timeout = Duration(seconds: 20);
+  static const Duration _textMessageTimeout = Duration(seconds: 60);
   static const Duration _uploadTimeout = Duration(minutes: 5);
 
   void setOnSessionExpired(VoidCallback? callback) {
@@ -184,6 +185,59 @@ class KhemraApiClient {
       body: payload,
     );
     return StartSessionResponse.fromJson(json);
+  }
+
+  Future<StartSessionResponse> continueAiLiveSession({
+    required String sessionCode,
+    String? languageCode,
+    int? ecomShopChanelId,
+  }) async {
+    final payload = <String, dynamic>{
+      'session_code': sessionCode.trim(),
+    };
+    if (languageCode != null && languageCode.isNotEmpty) {
+      payload['language_code'] = languageCode == 'EN' ? 'EN' : 'KH';
+    }
+    if (ecomShopChanelId != null && ecomShopChanelId >= 1) {
+      payload['ecom_shop_chanel_id'] = ecomShopChanelId;
+    }
+
+    final json = await _sendRequest(
+      method: 'POST',
+      path: '/api/v18/public/ai-live-session/continue',
+      authenticated: true,
+      body: payload,
+    );
+    return StartSessionResponse.fromJson(json);
+  }
+
+  Future<SendTextMessageResponse> sendAiLiveTextMessage({
+    required String message,
+    String? sessionCode,
+    String? languageCode,
+    int? ecomShopChanelId,
+  }) async {
+    final payload = <String, dynamic>{
+      'message': message,
+    };
+    if (sessionCode != null && sessionCode.trim().isNotEmpty) {
+      payload['session_code'] = sessionCode.trim();
+    }
+    if (languageCode != null && languageCode.isNotEmpty) {
+      payload['language_code'] = languageCode == 'EN' ? 'EN' : 'KH';
+    }
+    if (ecomShopChanelId != null && ecomShopChanelId >= 1) {
+      payload['ecom_shop_chanel_id'] = ecomShopChanelId;
+    }
+
+    final json = await _sendRequest(
+      method: 'POST',
+      path: '/api/v18/public/ai-live-session/message',
+      authenticated: true,
+      body: payload,
+      timeout: _textMessageTimeout,
+    );
+    return SendTextMessageResponse.fromJson(json);
   }
 
   Future<EndSessionResponse> endAiLiveSession({
@@ -837,7 +891,9 @@ class KhemraApiClient {
     Map<String, String>? queryParameters,
     Map<String, dynamic>? body,
     bool allowRetryRefresh = true,
+    Duration? timeout,
   }) async {
+    final effectiveTimeout = timeout ?? _timeout;
     final uri = _buildUri(path, queryParameters);
     final headers = <String, String>{
       'Accept': 'application/json',
@@ -862,7 +918,9 @@ class KhemraApiClient {
     try {
       switch (method) {
         case 'GET':
-          response = await _http.get(uri, headers: headers).timeout(_timeout);
+          response = await _http
+              .get(uri, headers: headers)
+              .timeout(effectiveTimeout);
           break;
         case 'POST':
           response = await _http
@@ -871,7 +929,7 @@ class KhemraApiClient {
                 headers: headers,
                 body: body == null ? null : jsonEncode(body),
               )
-              .timeout(_timeout);
+              .timeout(effectiveTimeout);
           break;
         case 'PUT':
           response = await _http
@@ -880,7 +938,7 @@ class KhemraApiClient {
                 headers: headers,
                 body: body == null ? null : jsonEncode(body),
               )
-              .timeout(_timeout);
+              .timeout(effectiveTimeout);
           break;
         case 'DELETE':
           response = await _http
@@ -889,13 +947,15 @@ class KhemraApiClient {
                 headers: headers,
                 body: body == null ? null : jsonEncode(body),
               )
-              .timeout(_timeout);
+              .timeout(effectiveTimeout);
           break;
         default:
           throw UnsupportedError('Unsupported HTTP method: $method');
       }
     } on TimeoutException {
-      _debugLog.error('$method $path timed out after ${_timeout.inSeconds}s');
+      _debugLog.error(
+        '$method $path timed out after ${effectiveTimeout.inSeconds}s',
+      );
       throw ApiException(
         statusCode: 0,
         message: 'Request timed out. Verify server at $baseUrl is reachable.',
@@ -946,6 +1006,7 @@ class KhemraApiClient {
           queryParameters: queryParameters,
           body: body,
           allowRetryRefresh: false,
+          timeout: timeout,
         );
       }
       await _storage.clearTokens();

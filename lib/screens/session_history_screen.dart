@@ -14,11 +14,13 @@ class SessionHistoryScreen extends StatefulWidget {
     required this.authController,
     required this.historyController,
     required this.onSelectSession,
+    this.onContinueSession,
   });
 
   final AuthController authController;
   final SessionHistoryController historyController;
   final ValueChanged<SessionSummary> onSelectSession;
+  final ValueChanged<SessionSummary>? onContinueSession;
 
   @override
   State<SessionHistoryScreen> createState() => _SessionHistoryScreenState();
@@ -320,6 +322,37 @@ class _SessionHistoryScreenState extends State<SessionHistoryScreen> {
                                                           ),
                                                     )
                                                   : const Text('End'),
+                                            )
+                                          else if (session.isResumable &&
+                                              widget.onContinueSession != null)
+                                            OutlinedButton.icon(
+                                              onPressed: () =>
+                                                  widget.onContinueSession!(
+                                                    session,
+                                                  ),
+                                              style: OutlinedButton.styleFrom(
+                                                foregroundColor:
+                                                    KhemraColors.navyPrimary,
+                                                side: const BorderSide(
+                                                  color: KhemraColors.border,
+                                                ),
+                                                minimumSize: const Size(0, 30),
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                      horizontal: 10,
+                                                    ),
+                                                textStyle: const TextStyle(
+                                                  fontSize: 11.5,
+                                                  fontWeight: FontWeight.w700,
+                                                ),
+                                              ),
+                                              icon: const Icon(
+                                                Icons.play_arrow_rounded,
+                                                size: 15,
+                                              ),
+                                              label: Text(
+                                                isKhmer ? 'បន្ត' : 'Continue',
+                                              ),
                                             )
                                           else
                                             const Icon(

@@ -1441,6 +1441,50 @@ class _ProcessingStatusCard extends StatelessWidget {
                 ),
             ],
           ),
+          if (!isFailed && job != null && job.estimatedTimeLabel != null) ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Icon(
+                  job.isAlmostDone
+                      ? Icons.hourglass_bottom_rounded
+                      : Icons.schedule_rounded,
+                  size: 14.5,
+                  color: fg,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    job.estimatedTimeLabel!,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: fg,
+                    ),
+                  ),
+                ),
+                if (job.elapsedSeconds != null)
+                  Text(
+                    'Elapsed ${MinuteAudioRules.formatDurationSeconds(job.elapsedSeconds!)}',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: fg.withValues(alpha: 0.85),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(999),
+              child: LinearProgressIndicator(
+                value: job.estimatedProgress,
+                minHeight: 5,
+                backgroundColor: fg.withValues(alpha: 0.16),
+                valueColor: AlwaysStoppedAnimation<Color>(fg),
+              ),
+            ),
+          ],
           if (job != null) ...[
             const SizedBox(height: 6),
             Text(

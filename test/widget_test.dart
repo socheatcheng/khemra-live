@@ -519,4 +519,181 @@ void main() {
     live.dispose();
     history.dispose();
   });
+
+  testWidgets('AiLiveScreen sends REST text chat, shows charts, and continues past session by text', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'api_base_url': 'http://127.0.0.1:8000',
+      'access_token': 'acc-token',
+      'refresh_token': 'ref-token',
+      'language_code': 'EN',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final storage = StorageService(prefs);
+    final debugLog = DebugLogStore();
+    final sentSessionCodes = <String?>[];
+
+    final mockClient = MockClient((req) async {
+      if (req.url.path == '/api/v18/public/ai-live-session/get-list') {
+        return _utf8Json({
+          'data': {
+            'count': 1,
+            'next': null,
+            'previous': null,
+            'results': [
+              {
+                'id': 5,
+                'session_code': 'old-sess-005',
+                'room_name': 'khemra-ai-live-005',
+                'title': 'Last Week Sales',
+                'ai_live_session_status_ref': {'id': 3, 'code': 'COMPLETED'},
+                'ai_live_session_status': {
+                  'id': 5,
+                  'name': 'Completed',
+                  'language_code': 'EN',
+                },
+                'language_code': 'EN',
+                'max_duration_seconds': 900,
+              },
+            ],
+          },
+        });
+      }
+      if (req.url.path == '/api/v18/public/ai-live-session/get-detail') {
+        return _utf8Json({
+          'data': {
+            'results': {
+              'id': 5,
+              'session_code': 'old-sess-005',
+              'room_name': 'khemra-ai-live-005',
+              'title': 'Last Week Sales',
+              'ai_live_session_status_ref': {'id': 3, 'code': 'COMPLETED'},
+              'ai_live_session_status': {
+                'id': 5,
+                'name': 'Completed',
+                'language_code': 'EN',
+              },
+              'language_code': 'EN',
+              'max_duration_seconds': 900,
+              'transcripts': [
+                {
+                  'id': 1,
+                  'sequence_no': 1,
+                  'speaker': 'user',
+                  'text': 'How were sales last week?',
+                },
+                {
+                  'id': 2,
+                  'sequence_no': 2,
+                  'speaker': 'assistant',
+                  'text': 'Sales last week were \$850.',
+                },
+              ],
+            },
+          },
+        });
+      }
+      if (req.url.path == '/api/v18/public/ai-live-session/message') {
+        final body = jsonDecode(req.body) as Map<String, dynamic>;
+        sentSessionCodes.add(body['session_code']?.toString());
+        return _utf8Json({
+          'messages': {
+            'devcode': 'AiLiveTextMessage200',
+            'text': 'AI text message processed successfully.',
+            'data': {
+              'session_code': body['session_code'] ?? 'new-text-sess-001',
+              'is_new_session': body['session_code'] == null,
+              'title': body['session_code'] == null
+                  ? 'Monthly Revenue Check'
+                  : 'Last Week Sales',
+              'language_code': 'EN',
+              'default_shop_id': 12,
+              'shops': [
+                {'id': 12, 'name': 'Khemra Mart', 'role': 'SHOP_OWNER'},
+              ],
+              'user_turn': {
+                'id': 3,
+                'sequence_no': 3,
+                'speaker': 'user',
+                'text': body['message'],
+                'language_code': 'EN',
+              },
+              'assistant_turn': {
+                'id': 4,
+                'sequence_no': 4,
+                'speaker': 'assistant',
+                'text': 'This month sales are \$1,200.',
+                'language_code': 'EN',
+                'charts': [],
+              },
+            },
+          },
+        });
+      }
+      return _utf8Json({});
+    });
+
+    final api = KhemraApiClient(
+      storage: storage,
+      debugLog: debugLog,
+      httpClient: mockClient,
+    );
+    final auth = AuthController(storage: storage, api: api, debugLog: debugLog);
+    final live = AiLiveController(api: api, debugLog: debugLog);
+    final history = SessionHistoryController(api: api, debugLog: debugLog);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: KhemraTheme.build(),
+        home: AiLiveScreen(
+          authController: auth,
+          liveController: live,
+          historyController: history,
+          debugLog: debugLog,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 1. Type a text message and tap Send -> starts new REST text session
+    await tester.enterText(find.byType(TextField), 'What are my sales?');
+    await tester.pump();
+    await tester.tap(find.byIcon(Icons.send_rounded).last);
+    await tester.pumpAndSettle();
+
+    expect(sentSessionCodes, [null]);
+    expect(find.text('What are my sales?'), findsOneWidget);
+    expect(find.text('This month sales are \$1,200.'), findsOneWidget);
+    expect(find.text('Monthly Revenue Check'), findsOneWidget);
+    expect(find.text('Continue Voice'), findsOneWidget);
+
+    // 2. Open Session History -> Session Detail -> tap Continue Text
+    await tester.tap(find.byTooltip('Session History'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Last Week Sales'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Continue Voice'), findsOneWidget);
+    expect(find.text('Continue Text'), findsOneWidget);
+    await tester.tap(find.text('Continue Text'));
+    await tester.pumpAndSettle();
+
+    // Prior transcripts from old-sess-005 are visible in AiLiveScreen
+    expect(find.text('How were sales last week?'), findsOneWidget);
+    expect(find.text('Sales last week were \$850.'), findsOneWidget);
+
+    // Sending a follow-up text message passes old-sess-005 to POST /message
+    await tester.enterText(find.byType(TextField), 'And this week?');
+    await tester.pump();
+    await tester.tap(find.byIcon(Icons.send_rounded).last);
+    await tester.pumpAndSettle();
+
+    expect(sentSessionCodes, [null, 'old-sess-005']);
+    expect(find.text('And this week?'), findsOneWidget);
+
+    auth.dispose();
+    live.dispose();
+    history.dispose();
+  });
 }

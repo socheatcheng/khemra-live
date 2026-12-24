@@ -31,6 +31,10 @@ class StartSessionResponse {
     required this.providerUsed,
     required this.shops,
     this.defaultShopId,
+    this.isResumed = false,
+    this.segmentNo,
+    this.sequenceOffset = 0,
+    this.title,
     this.devcode,
     this.message,
   });
@@ -44,13 +48,20 @@ class StartSessionResponse {
   final String providerUsed;
   final int? defaultShopId;
   final List<AiLiveShop> shops;
+  final bool isResumed;
+  final int? segmentNo;
+  final int sequenceOffset;
+  final String? title;
   final String? devcode;
   final String? message;
+
+  bool get hasTitle => title != null && title!.trim().isNotEmpty;
 
   factory StartSessionResponse.fromJson(Map<String, dynamic> json) {
     final messages = json['messages'] as Map<String, dynamic>?;
     final data = (messages?['data'] as Map<String, dynamic>?) ?? json;
     final rawShops = data['shops'] as List<dynamic>? ?? const [];
+    final rawTitle = data['title']?.toString().trim();
 
     return StartSessionResponse(
       sessionCode: data['session_code']?.toString() ?? '',
@@ -65,8 +76,102 @@ class StartSessionResponse {
           .whereType<Map<String, dynamic>>()
           .map(AiLiveShop.fromJson)
           .toList(growable: false),
+      isResumed: data['is_resumed'] == true,
+      segmentNo: _asInt(data['segment_no']),
+      sequenceOffset: _asInt(data['sequence_offset']) ?? 0,
+      title: (rawTitle != null && rawTitle.isNotEmpty) ? rawTitle : null,
       devcode: messages?['devcode']?.toString(),
       message: messages?['text']?.toString(),
+    );
+  }
+}
+
+class SendTextMessageResponse {
+  const SendTextMessageResponse({
+    required this.sessionCode,
+    required this.isNewSession,
+    required this.languageCode,
+    required this.shops,
+    required this.userTurn,
+    required this.assistantTurn,
+    this.title,
+    this.defaultShopId,
+    this.devcode,
+    this.message,
+  });
+
+  final String sessionCode;
+  final bool isNewSession;
+  final String? title;
+  final String languageCode;
+  final int? defaultShopId;
+  final List<AiLiveShop> shops;
+  final TranscriptTurn userTurn;
+  final TranscriptTurn assistantTurn;
+  final String? devcode;
+  final String? message;
+
+  bool get hasTitle => title != null && title!.trim().isNotEmpty;
+
+  factory SendTextMessageResponse.fromJson(Map<String, dynamic> json) {
+    final messages = json['messages'] as Map<String, dynamic>?;
+    final data = (messages?['data'] as Map<String, dynamic>?) ?? json;
+    final rawShops = data['shops'] as List<dynamic>? ?? const [];
+    final rawTitle = data['title']?.toString().trim();
+    final rawUserTurn = data['user_turn'] as Map<String, dynamic>? ?? const {};
+    final rawAssistantTurn =
+        data['assistant_turn'] as Map<String, dynamic>? ?? const {};
+
+    return SendTextMessageResponse(
+      sessionCode: data['session_code']?.toString() ?? '',
+      isNewSession: data['is_new_session'] == true,
+      title: (rawTitle != null && rawTitle.isNotEmpty) ? rawTitle : null,
+      languageCode: data['language_code']?.toString() ?? 'KH',
+      defaultShopId: _asInt(data['default_shop_id']),
+      shops: rawShops
+          .whereType<Map<String, dynamic>>()
+          .map(AiLiveShop.fromJson)
+          .toList(growable: false),
+      userTurn: TranscriptTurn.fromJson(rawUserTurn),
+      assistantTurn: TranscriptTurn.fromJson(rawAssistantTurn),
+      devcode: messages?['devcode']?.toString(),
+      message: messages?['text']?.toString(),
+    );
+  }
+}
+
+class TextInputRejectedEvent {
+  const TextInputRejectedEvent({
+    required this.code,
+    required this.message,
+    this.sessionCode,
+    this.maxChars,
+    this.languageCode,
+    this.timestampMs,
+  });
+
+  final String? sessionCode;
+  final String code;
+  final String message;
+  final int? maxChars;
+  final String? languageCode;
+  final int? timestampMs;
+
+  factory TextInputRejectedEvent.fromJson(
+    Map<String, dynamic> json, {
+    int? timestampMs,
+  }) {
+    final code = json['code']?.toString() ?? 'TEXT_INPUT_REJECTED';
+    final rawMsg = json['message']?.toString().trim();
+    return TextInputRejectedEvent(
+      sessionCode: json['session_code']?.toString(),
+      code: code,
+      message: (rawMsg != null && rawMsg.isNotEmpty)
+          ? rawMsg
+          : 'Message was rejected ($code).',
+      maxChars: _asInt(json['max_chars']),
+      languageCode: json['language_code']?.toString(),
+      timestampMs: timestampMs ?? _asInt(json['timestamp_ms']),
     );
   }
 }
@@ -163,6 +268,7 @@ class SessionSummary {
   final DateTime? updatedAt;
 
   bool get isOpen => statusCode == 'ACTIVE' || statusCode == 'PENDING';
+  bool get isResumable => statusCode == 'COMPLETED' || statusCode == 'EXPIRED';
   bool get hasTitle => title != null && title!.trim().isNotEmpty;
 
   factory SessionSummary.fromJson(Map<String, dynamic> json) {

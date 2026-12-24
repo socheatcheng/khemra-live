@@ -48,6 +48,9 @@ class _LiveVoiceOverlayCardState extends State<LiveVoiceOverlayCard>
       case AiLiveCallState.requestingPermission:
         return isKhmer ? 'សុំសិទ្ធិមីក្រូហ្វូន...' : 'Requesting microphone...';
       case AiLiveCallState.startingSession:
+        if (ctrl.isResumingCall) {
+          return isKhmer ? 'កំពុងបន្តសម័យ...' : 'Continuing AI session...';
+        }
         return isKhmer ? 'កំពុងបង្កើតសម័យ...' : 'Starting AI session...';
       case AiLiveCallState.connectingRoom:
         return isKhmer ? 'កំពុងតភ្ជាប់ LiveKit...' : 'Connecting to LiveKit...';
@@ -179,7 +182,7 @@ class _LiveVoiceOverlayCardState extends State<LiveVoiceOverlayCard>
               Expanded(
                 child: ctrl.activeSession != null
                     ? Text(
-                        '${ctrl.activeSession!.languageCode} • -${ctrl.formattedRemaining}',
+                        '${ctrl.activeSession!.isResumed ? "r${ctrl.activeSession!.segmentNo ?? 2} • " : ""}${ctrl.activeSession!.languageCode} • -${ctrl.formattedRemaining}',
                         textAlign: TextAlign.end,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
