@@ -6,9 +6,11 @@ import '../controllers/minute_tracker_controller.dart';
 import '../controllers/session_history_controller.dart';
 import '../models/ai_live_models.dart';
 import '../services/debug_log_store.dart';
+import '../services/khemra_deep_link_router.dart';
 import '../services/storage_service.dart';
 import '../theme/khemra_theme.dart';
 import '../widgets/ai_live_chart_card.dart';
+import '../widgets/ai_live_sources_card.dart';
 import '../widgets/chat_caption_bubble.dart';
 import '../widgets/conflict_recovery_banner.dart';
 import '../widgets/debug_log_sheet.dart';
@@ -18,6 +20,8 @@ import '../widgets/khemra_menu_drawer.dart';
 import '../widgets/live_voice_overlay_card.dart';
 import '../widgets/sales_preview_card.dart';
 import 'analytics_screen.dart';
+import 'deep_link_destination_screen.dart';
+import 'guide_viewer_screen.dart';
 import 'minute_tracker_screen.dart';
 import 'session_detail_screen.dart';
 import 'session_history_screen.dart';
@@ -31,6 +35,7 @@ class AiLiveScreen extends StatefulWidget {
     required this.liveController,
     required this.historyController,
     this.minuteController,
+    this.deepLinkRouter,
     required this.debugLog,
   });
 
@@ -38,6 +43,7 @@ class AiLiveScreen extends StatefulWidget {
   final AiLiveController liveController;
   final SessionHistoryController historyController;
   final MinuteTrackerController? minuteController;
+  final KhemraDeepLinkRouter? deepLinkRouter;
   final DebugLogStore debugLog;
 
   @override
@@ -54,6 +60,7 @@ class _AiLiveScreenState extends State<AiLiveScreen> {
   int _lastFeedCount = 0;
 
   static const _enTestPrompts = <String>[
+    'How do I add a product?',
     'What is my account profile and which shops do I manage?',
     'Show me my recent orders from the last 30 days.',
     'How much were my shop sales in the last 30 days?',
@@ -61,6 +68,7 @@ class _AiLiveScreenState extends State<AiLiveScreen> {
   ];
 
   static const _khTestPrompts = <String>[
+    'តើបន្ថែមផលិតផលយ៉ាងម៉េច?',
     'សួស្តី តើការលក់ហាងរបស់ខ្ញុំក្នុងរយៈពេល ៣០ ថ្ងៃចុងក្រោយយ៉ាងម៉េចដែរ?',
     'តើខ្ញុំគ្រប់គ្រងហាងអ្វីខ្លះ និងព័ត៌មានគណនីរបស់ខ្ញុំ?',
     'បង្ហាញការបញ្ជាទិញថ្មីៗរបស់ខ្ញុំក្នុងរយៈពេល ៣០ ថ្ងៃចុងក្រោយ។',
@@ -133,9 +141,98 @@ class _AiLiveScreenState extends State<AiLiveScreen> {
           autoDelayedRefresh: true,
           onContinueVoice: _handleContinueVoiceFromDetail,
           onContinueText: _handleContinueTextFromDetail,
+          onOpenGuide: _openGuideViewer,
+          onOpenDeepLink: _openSourceDeepLink,
         ),
       ),
     );
+  }
+
+  void _openGuideViewer(AiLiveSource source) {
+    if (!mounted) return;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        settings: const RouteSettings(
+          name: KhemraDeepLinkRouter.guideViewerRouteName,
+        ),
+        builder: (_) => GuideViewerScreen(
+          source: source,
+          languageCode: widget.authController.languageCode,
+          liveController: widget.liveController,
+          debugLog: widget.debugLog,
+          onOpenDeepLink: source.hasDeepLink
+              ? () => _openSourceDeepLink(source)
+              : null,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openSourceDeepLink(AiLiveSource source) async {
+    final link = source.deepLink?.trim() ?? '';
+    if (link.isEmpty) return;
+
+    final request = DeepLinkRpcRequest(
+      sessionCode: widget.liveController.currentSessionCode,
+      deepLink: link,
+      title: source.title,
+      segmentId: source.segmentId,
+    );
+
+    DeepLinkRpcResult result;
+    final router = widget.deepLinkRouter;
+    if (router != null) {
+      result = await router.openFromAiLive(
+        request,
+        triggeredByVoiceRpc: false,
+      );
+    } else {
+      result = KhemraDeepLinkRouter.validateRoute(
+        link,
+        isAuthenticated: widget.authController.isAuthenticated,
+        hasKnownShopContext: widget.liveController.hasKnownShopContext,
+        shops: widget.liveController.currentShops,
+      );
+      if (result.ok && mounted) {
+        final spec = KhemraDeepLinkRouter.specFor(link)!;
+        Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            settings: RouteSettings(
+              name: KhemraDeepLinkRouter.routeNameFor(spec.uri),
+            ),
+            builder: (_) => DeepLinkDestinationScreen(
+              spec: spec,
+              languageCode: widget.authController.languageCode,
+              liveController: widget.liveController,
+              requestedTitle: source.title,
+              segmentId: source.segmentId,
+              triggeredByVoiceRpc: false,
+            ),
+          ),
+        );
+      }
+    }
+
+    if (!result.ok && mounted) {
+      final isKhmer = widget.authController.languageCode == 'KH';
+      final msg = switch (result.reason) {
+        DeepLinkRpcResult.reasonSellerRequired =>
+          isKhmer
+              ? 'ទំព័រនេះត្រូវការហាងអ្នកលក់ដែលបានចុះឈ្មោះជាមុនសិន។'
+              : 'This screen requires a registered seller store.',
+        DeepLinkRpcResult.reasonPermissionDenied =>
+          isKhmer
+              ? 'គណនីរបស់អ្នកមិនមានសិទ្ធិបើកទំព័រនេះទេ។'
+              : 'Your account does not have permission to open this screen.',
+        _ =>
+          isKhmer
+              ? 'ទំព័រនេះមិនទាន់គាំទ្រក្នុងកម្មវិធីនេះទេ ($link)។'
+              : 'This route is not supported in this app ($link).',
+      };
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(msg)),
+      );
+    }
   }
 
   Future<void> _startVoiceCall() async {
@@ -277,6 +374,8 @@ class _AiLiveScreenState extends State<AiLiveScreen> {
           initialTitle: session.title,
           onContinueVoice: _handleContinueVoiceFromDetail,
           onContinueText: _handleContinueTextFromDetail,
+          onOpenGuide: _openGuideViewer,
+          onOpenDeepLink: _openSourceDeepLink,
         ),
       ),
     );
@@ -596,6 +695,18 @@ class _AiLiveScreenState extends State<AiLiveScreen> {
                             key: ValueKey('live-chart-${item.chart!.chartId}'),
                             chart: item.chart!,
                           )
+                        else if (item.type ==
+                                LiveConversationItemType.sources &&
+                            item.sourcesBundle != null)
+                          AiLiveSourcesCard(
+                            key: ValueKey(
+                              'live-sources-${item.sourcesBundle!.bundleId}',
+                            ),
+                            sources: item.sourcesBundle!.sources,
+                            isKhmer: isKhmer,
+                            onOpenGuide: _openGuideViewer,
+                            onOpenDeepLink: _openSourceDeepLink,
+                          )
                         else if (item.caption != null)
                           ChatCaptionBubble(
                             text: item.caption!.text,
@@ -626,6 +737,8 @@ class _AiLiveScreenState extends State<AiLiveScreen> {
                                       _handleContinueVoiceFromDetail,
                                   onContinueText:
                                       _handleContinueTextFromDetail,
+                                  onOpenGuide: _openGuideViewer,
+                                  onOpenDeepLink: _openSourceDeepLink,
                                 ),
                               ),
                             );

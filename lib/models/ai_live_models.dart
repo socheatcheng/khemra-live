@@ -393,6 +393,294 @@ class AiLiveChart {
   }
 }
 
+class AiLiveSource {
+  const AiLiveSource({
+    required this.n,
+    required this.title,
+    this.segmentId,
+    this.knowledgeTitle,
+    this.sourceType,
+    this.fileUrl,
+    this.viewerUrl,
+    this.deepLink,
+    this.language,
+    this.isFallback = false,
+    this.startSeconds,
+    this.endSeconds,
+    this.durationSeconds,
+    this.pageStart,
+    this.pageEnd,
+    this.pageCount,
+  });
+
+  final int n;
+  final String? segmentId;
+  final String title;
+  final String? knowledgeTitle;
+  final String? sourceType; // 'video' | 'pdf' | 'text'
+  final String? fileUrl;
+  final String? viewerUrl;
+  final String? deepLink;
+  final String? language; // 'km' | 'en' | 'zh'
+  final bool isFallback;
+  final double? startSeconds;
+  final double? endSeconds;
+  final double? durationSeconds;
+  final int? pageStart;
+  final int? pageEnd;
+  final int? pageCount;
+
+  String get normalizedType => (sourceType ?? '').trim().toLowerCase();
+  bool get isVideo => normalizedType == 'video';
+  bool get isPdf => normalizedType == 'pdf';
+  bool get isText => normalizedType == 'text';
+  bool get hasKnowledgeTitle =>
+      knowledgeTitle != null &&
+      knowledgeTitle!.trim().isNotEmpty &&
+      knowledgeTitle!.trim() != title.trim();
+
+  /// Prefers gateway-signed `viewer_url`, falling back to `file_url`.
+  /// Strictly restricts schemes to `http`/`https` with a non-empty host.
+  String? get preferredViewerUrl =>
+      _validHttpUrl(viewerUrl) ?? _validHttpUrl(fileUrl);
+
+  bool get hasOpenableGuide => preferredViewerUrl != null;
+  bool get hasDeepLink => deepLink != null && deepLink!.trim().isNotEmpty;
+
+  String? get formattedTimestampRange {
+    final start = startSeconds;
+    if (start == null || start < 0) return null;
+    final startLabel = _formatSeconds(start);
+    final end = endSeconds;
+    if (end != null && end > start) {
+      return '$startLabel–${_formatSeconds(end)}';
+    }
+    return startLabel;
+  }
+
+  String? get formattedPageRange {
+    final start = pageStart;
+    if (start == null || start <= 0) return null;
+    final end = pageEnd;
+    final range = (end != null && end > start) ? 'p. $start–$end' : 'p. $start';
+    final total = pageCount;
+    if (total != null && total > 0) {
+      return '$range / $total';
+    }
+    return range;
+  }
+
+  factory AiLiveSource.fromJson(
+    Map<String, dynamic> json, {
+    int fallbackRank = 1,
+  }) {
+    final rawTitle = json['title']?.toString().trim() ?? '';
+    final rawKnowledgeTitle = json['knowledge_title']?.toString().trim();
+    final rawSegmentId = json['segment_id']?.toString().trim();
+    final rawSourceType = json['source_type']?.toString().trim();
+    final rawFileUrl = json['file_url']?.toString().trim();
+    final rawViewerUrl = json['viewer_url']?.toString().trim();
+    final rawDeepLink = json['deep_link']?.toString().trim();
+    final rawLang = json['language']?.toString().trim();
+
+    return AiLiveSource(
+      n: _asInt(json['n']) ?? fallbackRank,
+      segmentId: (rawSegmentId != null && rawSegmentId.isNotEmpty)
+          ? rawSegmentId
+          : null,
+      title: rawTitle,
+      knowledgeTitle:
+          (rawKnowledgeTitle != null && rawKnowledgeTitle.isNotEmpty)
+          ? rawKnowledgeTitle
+          : null,
+      sourceType: (rawSourceType != null && rawSourceType.isNotEmpty)
+          ? rawSourceType
+          : null,
+      fileUrl: (rawFileUrl != null && rawFileUrl.isNotEmpty)
+          ? rawFileUrl
+          : null,
+      viewerUrl: (rawViewerUrl != null && rawViewerUrl.isNotEmpty)
+          ? rawViewerUrl
+          : null,
+      deepLink: (rawDeepLink != null && rawDeepLink.isNotEmpty)
+          ? rawDeepLink
+          : null,
+      language: (rawLang != null && rawLang.isNotEmpty) ? rawLang : null,
+      isFallback: json['is_fallback'] == true,
+      startSeconds:
+          _asDouble(json['start_seconds']) ??
+          _asDouble(json['start_time_seconds']),
+      endSeconds:
+          _asDouble(json['end_seconds']) ?? _asDouble(json['end_time_seconds']),
+      durationSeconds: _asDouble(json['duration_seconds']),
+      pageStart: _asInt(json['page_start']),
+      pageEnd: _asInt(json['page_end']),
+      pageCount: _asInt(json['page_count']),
+    );
+  }
+
+  static String? _validHttpUrl(String? raw) {
+    if (raw == null) return null;
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null) return null;
+    final scheme = uri.scheme.toLowerCase();
+    if ((scheme != 'https' && scheme != 'http') || uri.host.isEmpty) {
+      return null;
+    }
+    return trimmed;
+  }
+
+  static String _formatSeconds(double seconds) {
+    final total = seconds.isFinite && seconds >= 0 ? seconds.floor() : 0;
+    final hours = total ~/ 3600;
+    final minutes = (total % 3600) ~/ 60;
+    final secs = (total % 60).toString().padLeft(2, '0');
+    if (hours > 0) {
+      return '$hours:${minutes.toString().padLeft(2, '0')}:$secs';
+    }
+    return '$minutes:$secs';
+  }
+}
+
+class AiLiveSourcesBundle {
+  const AiLiveSourcesBundle({
+    required this.bundleId,
+    required this.sources,
+    this.sessionCode,
+    this.timestampMs,
+  });
+
+  static const int maxSourcesPerPacket = 3;
+
+  final String bundleId;
+  final String? sessionCode;
+  final int? timestampMs;
+  final List<AiLiveSource> sources;
+
+  bool get isEmpty => sources.isEmpty;
+  bool get isNotEmpty => sources.isNotEmpty;
+
+  factory AiLiveSourcesBundle.fromJson(
+    Map<String, dynamic> json, {
+    String? fallbackBundleId,
+  }) {
+    final timestampMs = _asInt(json['timestamp_ms']);
+    final rawSources = json['sources'];
+    final parsed = <AiLiveSource>[];
+    if (rawSources is List) {
+      for (final item in rawSources) {
+        if (parsed.length >= maxSourcesPerPacket) break;
+        if (item is! Map) continue;
+        final source = AiLiveSource.fromJson(
+          item.map((k, v) => MapEntry(k.toString(), v)),
+          fallbackRank: parsed.length + 1,
+        );
+        if (source.title.isEmpty) continue;
+        parsed.add(source);
+      }
+    }
+
+    final rawSessionCode = json['session_code']?.toString().trim();
+    final fingerprint = parsed
+        .map((s) => s.segmentId ?? s.title)
+        .join('|');
+    final resolvedId =
+        fallbackBundleId ??
+        'sources-${timestampMs ?? 0}-${fingerprint.hashCode}';
+
+    return AiLiveSourcesBundle(
+      bundleId: resolvedId,
+      sessionCode: (rawSessionCode != null && rawSessionCode.isNotEmpty)
+          ? rawSessionCode
+          : null,
+      timestampMs: timestampMs,
+      sources: List.unmodifiable(parsed),
+    );
+  }
+}
+
+class DeepLinkRpcRequest {
+  const DeepLinkRpcRequest({
+    this.version = 1,
+    this.sessionCode,
+    required this.deepLink,
+    this.title,
+    this.segmentId,
+  });
+
+  final int version;
+  final String? sessionCode;
+  final String deepLink;
+  final String? title;
+  final String? segmentId;
+
+  factory DeepLinkRpcRequest.fromJson(Map<String, dynamic> json) {
+    final rawSessionCode = json['session_code']?.toString().trim();
+    final rawTitle = json['title']?.toString().trim();
+    final rawSegmentId = json['segment_id']?.toString().trim();
+    return DeepLinkRpcRequest(
+      version: _asInt(json['version']) ?? 1,
+      sessionCode: (rawSessionCode != null && rawSessionCode.isNotEmpty)
+          ? rawSessionCode
+          : null,
+      deepLink: (json['deep_link']?.toString() ?? '').trim(),
+      title: (rawTitle != null && rawTitle.isNotEmpty) ? rawTitle : null,
+      segmentId: (rawSegmentId != null && rawSegmentId.isNotEmpty)
+          ? rawSegmentId
+          : null,
+    );
+  }
+
+  static DeepLinkRpcRequest? tryParsePayload(String payload) {
+    try {
+      final decoded = jsonDecode(payload);
+      if (decoded is! Map) return null;
+      return DeepLinkRpcRequest.fromJson(
+        decoded.map((k, v) => MapEntry(k.toString(), v)),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
+class DeepLinkRpcResult {
+  const DeepLinkRpcResult._({
+    required this.ok,
+    this.reason,
+  });
+
+  const DeepLinkRpcResult.success() : this._(ok: true);
+
+  const DeepLinkRpcResult.failure(String reason)
+    : this._(ok: false, reason: reason);
+
+  static const String reasonUnsupportedRoute = 'unsupported_route';
+  static const String reasonSellerRequired = 'seller_required';
+  static const String reasonPermissionDenied = 'permission_denied';
+  static const String reasonUserCancelled = 'user_cancelled';
+  static const String reasonNotAvailable = 'not_available';
+  static const int maxReasonLength = 50;
+
+  final bool ok;
+  final String? reason;
+
+  String toJsonString() {
+    if (ok) {
+      return jsonEncode({'ok': true});
+    }
+    final cleaned = (reason ?? reasonNotAvailable).trim();
+    final safeReason = cleaned.isEmpty
+        ? reasonNotAvailable
+        : (cleaned.length > maxReasonLength
+              ? cleaned.substring(0, maxReasonLength)
+              : cleaned);
+    return jsonEncode({'ok': false, 'reason': safeReason});
+  }
+}
+
 class TranscriptTurn {
   const TranscriptTurn({
     required this.id,
@@ -402,6 +690,7 @@ class TranscriptTurn {
     this.languageCode,
     this.timestampMs,
     this.charts = const [],
+    this.sources = const [],
     this.createdAt,
   });
 
@@ -412,10 +701,12 @@ class TranscriptTurn {
   final String? languageCode;
   final int? timestampMs;
   final List<AiLiveChart> charts;
+  final List<AiLiveSource> sources;
   final DateTime? createdAt;
 
   bool get isUser => speaker.toLowerCase() == 'user';
   bool get hasCharts => charts.isNotEmpty;
+  bool get hasSources => sources.isNotEmpty;
 
   factory TranscriptTurn.fromJson(Map<String, dynamic> json) {
     final rawCharts = json['charts'];
@@ -430,6 +721,23 @@ class TranscriptTurn {
               .toList(growable: false)
         : const <AiLiveChart>[];
 
+    final rawSources = json['sources'];
+    final parsedSources = <AiLiveSource>[];
+    if (rawSources is List) {
+      for (final item in rawSources) {
+        if (parsedSources.length >= AiLiveSourcesBundle.maxSourcesPerPacket) {
+          break;
+        }
+        if (item is! Map) continue;
+        final parsed = AiLiveSource.fromJson(
+          item.map((k, v) => MapEntry(k.toString(), v)),
+          fallbackRank: parsedSources.length + 1,
+        );
+        if (parsed.title.isEmpty) continue;
+        parsedSources.add(parsed);
+      }
+    }
+
     return TranscriptTurn(
       id: _asInt(json['id']) ?? 0,
       sequenceNo: _asInt(json['sequence_no']) ?? 0,
@@ -438,6 +746,7 @@ class TranscriptTurn {
       languageCode: json['language_code']?.toString(),
       timestampMs: _asInt(json['timestamp_ms']),
       charts: parsedCharts,
+      sources: List.unmodifiable(parsedSources),
       createdAt: _asDateTime(json['created_at']),
     );
   }
@@ -506,20 +815,28 @@ class LiveCaption {
   }
 }
 
-enum LiveConversationItemType { caption, chart }
+enum LiveConversationItemType { caption, chart, sources }
 
 class LiveConversationItem {
   const LiveConversationItem.caption(this.caption)
       : type = LiveConversationItemType.caption,
-        chart = null;
+        chart = null,
+        sourcesBundle = null;
 
   const LiveConversationItem.chart(this.chart)
       : type = LiveConversationItemType.chart,
-        caption = null;
+        caption = null,
+        sourcesBundle = null;
+
+  const LiveConversationItem.sources(this.sourcesBundle)
+      : type = LiveConversationItemType.sources,
+        caption = null,
+        chart = null;
 
   final LiveConversationItemType type;
   final LiveCaption? caption;
   final AiLiveChart? chart;
+  final AiLiveSourcesBundle? sourcesBundle;
 }
 
 int? _asInt(dynamic value) {
@@ -527,6 +844,13 @@ int? _asInt(dynamic value) {
   if (value is int) return value;
   if (value is num) return value.toInt();
   return int.tryParse(value.toString());
+}
+
+double? _asDouble(dynamic value) {
+  if (value == null) return null;
+  if (value is double) return value;
+  if (value is num) return value.toDouble();
+  return double.tryParse(value.toString());
 }
 
 DateTime? _asDateTime(dynamic value) {

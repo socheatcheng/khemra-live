@@ -5,10 +5,13 @@ import 'package:flutter/material.dart';
 import '../controllers/session_history_controller.dart';
 import '../models/ai_live_models.dart';
 import '../services/api_exceptions.dart';
+import '../services/khemra_deep_link_router.dart';
 import '../theme/khemra_theme.dart';
 import '../widgets/ai_live_chart_card.dart';
+import '../widgets/ai_live_sources_card.dart';
 import '../widgets/chat_caption_bubble.dart';
 import '../widgets/khemra_app_bar.dart';
+import 'guide_viewer_screen.dart';
 
 /// Session Detail & Persisted Transcripts screen (§4.4 & §6.4).
 /// Includes Pull-to-Refresh and an optional 2.5s delayed refetch after call end
@@ -23,6 +26,8 @@ class SessionDetailScreen extends StatefulWidget {
     this.initialTitle,
     this.onContinueVoice,
     this.onContinueText,
+    this.onOpenGuide,
+    this.onOpenDeepLink,
   });
 
   final String sessionCode;
@@ -32,6 +37,8 @@ class SessionDetailScreen extends StatefulWidget {
   final String? initialTitle;
   final ValueChanged<SessionDetail>? onContinueVoice;
   final ValueChanged<SessionDetail>? onContinueText;
+  final ValueChanged<AiLiveSource>? onOpenGuide;
+  final ValueChanged<AiLiveSource>? onOpenDeepLink;
 
   @override
   State<SessionDetailScreen> createState() => _SessionDetailScreenState();
@@ -297,6 +304,33 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                                   'detail-chart-${turn.sequenceNo}-${chart.chartId}',
                                 ),
                                 chart: chart,
+                              ),
+                            if (turn.hasSources)
+                              AiLiveSourcesCard(
+                                key: ValueKey(
+                                  'detail-sources-${turn.sequenceNo}-${turn.id}',
+                                ),
+                                sources: turn.sources,
+                                isKhmer: isKhmer,
+                                onOpenGuide: (source) {
+                                  if (widget.onOpenGuide != null) {
+                                    widget.onOpenGuide!(source);
+                                    return;
+                                  }
+                                  Navigator.of(context).push(
+                                    MaterialPageRoute<void>(
+                                      settings: const RouteSettings(
+                                        name: KhemraDeepLinkRouter
+                                            .guideViewerRouteName,
+                                      ),
+                                      builder: (_) => GuideViewerScreen(
+                                        source: source,
+                                        languageCode: widget.languageCode,
+                                      ),
+                                    ),
+                                  );
+                                },
+                                onOpenDeepLink: widget.onOpenDeepLink,
                               ),
                           ],
                         ],

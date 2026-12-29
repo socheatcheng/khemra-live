@@ -25,6 +25,10 @@ typedef CallEndedCallback = void Function(String sessionCode);
 typedef LiveTextSender = Future<void> Function(String text, String topic);
 typedef RestMessageCompletedCallback =
     void Function(SendTextMessageResponse response);
+typedef DeepLinkRpcHandler =
+    Future<DeepLinkRpcResult> Function(DeepLinkRpcRequest request);
+typedef MicEnabledSetter = Future<void> Function(bool enabled);
+typedef RemoteAudioMuteSetter = Future<void> Function(bool muted);
 
 class AiLiveController extends ChangeNotifier {
   AiLiveController({
@@ -32,12 +36,16 @@ class AiLiveController extends ChangeNotifier {
     required this._debugLog,
     this._micPermissionRequester,
     this._liveTextSender,
+    this._micEnabledSetter,
+    this._remoteAudioMuteSetter,
   });
 
   final KhemraApiClient _api;
   final DebugLogStore _debugLog;
   final MicPermissionRequester? _micPermissionRequester;
   final LiveTextSender? _liveTextSender;
+  final MicEnabledSetter? _micEnabledSetter;
+  final RemoteAudioMuteSetter? _remoteAudioMuteSetter;
 
   AiLiveCallState _callState = AiLiveCallState.idle;
   StartSessionResponse? _activeSession;
@@ -62,14 +70,19 @@ class AiLiveController extends ChangeNotifier {
   List<AiLiveShop> _currentShops = const [];
   bool _isSendingText = false;
   TextInputRejectedEvent? _lastTextRejection;
+  bool _isMicAutoMutedForVideo = false;
+  bool _wasMicMutedBeforeVideo = false;
+  bool _hasKnownShopContext = false;
 
   static const String uiDataTopic = 'ai_live.ui';
   static const String chatTextTopic = 'lk.chat';
+  static const String openDeepLinkRpcMethod = 'open_deep_link';
   static const int liveTextInputMaxChars = 500;
   static const int restTextChatMaxChars = 1000;
 
   final List<LiveCaption> _captions = [];
   final List<AiLiveChart> _charts = [];
+  final List<AiLiveSourcesBundle> _sourcesBundles = [];
   final List<_FeedEntry> _feedEntries = [];
   final Map<String, String> _activeStreamIdBySegment = {};
 
@@ -79,6 +92,7 @@ class AiLiveController extends ChangeNotifier {
   bool _endingManually = false;
   CallEndedCallback? onCallEnded;
   RestMessageCompletedCallback? onRestMessageCompleted;
+  DeepLinkRpcHandler? onOpenDeepLinkRpc;
 
   AiLiveCallState get callState => _callState;
   bool get isInCall => _callState != AiLiveCallState.idle;
@@ -94,6 +108,8 @@ class AiLiveController extends ChangeNotifier {
   StartSessionResponse? get activeSession => _activeSession;
   EndSessionResponse? get lastEndResponse => _lastEndResponse;
   bool get isMicMuted => _isMicMuted;
+  bool get isMicAutoMutedForVideo => _isMicAutoMutedForVideo;
+  bool get hasKnownShopContext => _activeSession != null || _hasKnownShopContext;
   bool get isSpeakerOn => _isSpeakerOn;
   bool get isUserSpeaking => _isUserSpeaking;
   bool get isAgentSpeaking => _isAgentSpeaking;
@@ -122,22 +138,32 @@ class AiLiveController extends ChangeNotifier {
       _currentSessionCode != null;
   List<LiveCaption> get captions => List.unmodifiable(_captions);
   List<AiLiveChart> get charts => List.unmodifiable(_charts);
+  List<AiLiveSourcesBundle> get sourcesBundles =>
+      List.unmodifiable(_sourcesBundles);
 
   List<LiveConversationItem> get feedItems {
     final items = <LiveConversationItem>[];
     for (final entry in _feedEntries) {
-      if (entry.isChart) {
-        final idx = _charts.indexWhere((c) => c.chartId == entry.key);
-        if (idx != -1) {
-          items.add(LiveConversationItem.chart(_charts[idx]));
-        }
-      } else {
-        final idx = _captions.indexWhere(
-          (c) => '${c.speaker}::${c.segmentId}' == entry.key,
-        );
-        if (idx != -1) {
-          items.add(LiveConversationItem.caption(_captions[idx]));
-        }
+      switch (entry.kind) {
+        case _FeedEntryKind.chart:
+          final idx = _charts.indexWhere((c) => c.chartId == entry.key);
+          if (idx != -1) {
+            items.add(LiveConversationItem.chart(_charts[idx]));
+          }
+        case _FeedEntryKind.sources:
+          final idx = _sourcesBundles.indexWhere(
+            (b) => b.bundleId == entry.key,
+          );
+          if (idx != -1) {
+            items.add(LiveConversationItem.sources(_sourcesBundles[idx]));
+          }
+        case _FeedEntryKind.caption:
+          final idx = _captions.indexWhere(
+            (c) => '${c.speaker}::${c.segmentId}' == entry.key,
+          );
+          if (idx != -1) {
+            items.add(LiveConversationItem.caption(_captions[idx]));
+          }
       }
     }
     return List.unmodifiable(items);
@@ -164,6 +190,7 @@ class AiLiveController extends ChangeNotifier {
     if (isInCall) return;
     _captions.clear();
     _charts.clear();
+    _sourcesBundles.clear();
     _feedEntries.clear();
     _activeStreamIdBySegment.clear();
     _lastEndResponse = null;
@@ -173,6 +200,7 @@ class AiLiveController extends ChangeNotifier {
     _currentSessionLanguageCode = null;
     _currentDefaultShopId = null;
     _currentShops = const [];
+    _hasKnownShopContext = false;
     _errorMessage = null;
     _lastTextRejection = null;
     _hasSessionConflict = false;
@@ -197,6 +225,7 @@ class AiLiveController extends ChangeNotifier {
   void _seedFeedFromDetail(SessionDetail detail) {
     _captions.clear();
     _charts.clear();
+    _sourcesBundles.clear();
     _feedEntries.clear();
     _activeStreamIdBySegment.clear();
 
@@ -248,6 +277,16 @@ class AiLiveController extends ChangeNotifier {
           _feedEntries.add(_FeedEntry.chart(resolvedChart.chartId));
         }
       }
+
+      if (turn.hasSources) {
+        final bundle = AiLiveSourcesBundle(
+          bundleId: 'hist-sources-${turn.sequenceNo}-${turn.id}',
+          sessionCode: detail.summary.sessionCode,
+          timestampMs: turn.timestampMs,
+          sources: turn.sources,
+        );
+        _upsertSourcesBundle(bundle);
+      }
     }
   }
 
@@ -269,14 +308,18 @@ class AiLiveController extends ChangeNotifier {
     _currentSessionLanguageCode = null;
     _currentDefaultShopId = null;
     _currentShops = const [];
+    _hasKnownShopContext = false;
     _captions.clear();
     _charts.clear();
+    _sourcesBundles.clear();
     _feedEntries.clear();
     _activeStreamIdBySegment.clear();
     _agentIdentity = null;
     _isUserSpeaking = false;
     _isAgentSpeaking = false;
     _isMicMuted = false;
+    _isMicAutoMutedForVideo = false;
+    _wasMicMutedBeforeVideo = false;
     _isSpeakerOn = true;
     _elapsedSeconds = 0;
 
@@ -356,6 +399,8 @@ class AiLiveController extends ChangeNotifier {
     _isUserSpeaking = false;
     _isAgentSpeaking = false;
     _isMicMuted = false;
+    _isMicAutoMutedForVideo = false;
+    _wasMicMutedBeforeVideo = false;
     _isSpeakerOn = true;
     _elapsedSeconds = 0;
 
@@ -364,6 +409,7 @@ class AiLiveController extends ChangeNotifier {
     } else if (_currentSessionCode != trimmedCode) {
       _captions.clear();
       _charts.clear();
+      _sourcesBundles.clear();
       _feedEntries.clear();
       _activeStreamIdBySegment.clear();
       _currentSessionCode = trimmedCode;
@@ -458,6 +504,7 @@ class AiLiveController extends ChangeNotifier {
     _currentSessionLanguageCode = session.languageCode;
     _currentDefaultShopId = session.defaultShopId;
     _currentShops = session.shops;
+    _hasKnownShopContext = true;
     _remainingSeconds = session.maxDurationSeconds;
     _callState = AiLiveCallState.connectingRoom;
     notifyListeners();
@@ -480,10 +527,18 @@ class AiLiveController extends ChangeNotifier {
       );
       _room = room;
 
-      // Register live caption text stream handler BEFORE connect (§5.2 & §5.3)
+      // Register live caption text stream handler & RPC method BEFORE connect
       room.registerTextStreamHandler(
         'lk.transcription',
         _handleTranscriptionStream,
+      );
+      room.registerRpcMethod(
+        openDeepLinkRpcMethod,
+        (data) => handleOpenDeepLinkRpcPayload(
+          data.payload,
+          callerIdentity: data.callerIdentity,
+          requestId: data.requestId,
+        ),
       );
       _attachRoomListeners(room);
 
@@ -690,6 +745,7 @@ class AiLiveController extends ChangeNotifier {
       _currentSessionLanguageCode = response.languageCode;
       _currentDefaultShopId = response.defaultShopId;
       _currentShops = response.shops;
+      _hasKnownShopContext = true;
       _lastCompletedSessionCode = response.sessionCode;
 
       // Finalize optimistic user turn in place
@@ -748,6 +804,18 @@ class AiLiveController extends ChangeNotifier {
           _charts.add(resolvedChart);
           _feedEntries.add(_FeedEntry.chart(resolvedChart.chartId));
         }
+      }
+
+      if (assistantTurn.hasSources) {
+        _upsertSourcesBundle(
+          AiLiveSourcesBundle(
+            bundleId:
+                'rest-sources-${assistantTurn.sequenceNo}-${assistantTurn.id}',
+            sessionCode: response.sessionCode,
+            timestampMs: assistantTurn.timestampMs,
+            sources: assistantTurn.sources,
+          ),
+        );
       }
 
       _debugLog.info(
@@ -870,17 +938,125 @@ class AiLiveController extends ChangeNotifier {
   }
 
   Future<void> toggleMicMute() async {
-    final localParticipant = _room?.localParticipant;
-    if (localParticipant == null || !isLiveConnected) return;
+    if (!isLiveConnected) return;
+    if (_micEnabledSetter == null && _room?.localParticipant == null) return;
     final nextMuted = !_isMicMuted;
     try {
-      await localParticipant.setMicrophoneEnabled(!nextMuted);
+      await _setMicrophoneEnabled(!nextMuted);
       _isMicMuted = nextMuted;
+      if (_isMicAutoMutedForVideo) {
+        _wasMicMutedBeforeVideo = nextMuted;
+      }
       _debugLog.livekit(nextMuted ? 'Microphone muted' : 'Microphone unmuted');
       notifyListeners();
     } catch (e) {
       _debugLog.error('Failed to toggle microphone', detail: '$e');
     }
+  }
+
+  /// CRITICAL audio rule (§3.4): Mute local mic (and duck remote agent audio)
+  /// while a video guide WebView is open during an active call so Gemini Live
+  /// does not capture and interrupt the video's narration.
+  Future<void> beginVideoGuidePlayback() async {
+    if (!isLiveConnected || _isMicAutoMutedForVideo) return;
+    _wasMicMutedBeforeVideo = _isMicMuted;
+    _isMicAutoMutedForVideo = true;
+
+    if (!_isMicMuted) {
+      try {
+        await _setMicrophoneEnabled(false);
+        _isMicMuted = true;
+        _debugLog.livekit('Auto-muted microphone for video guide playback');
+      } catch (e) {
+        _debugLog.error(
+          'Failed to auto-mute microphone for video guide',
+          detail: '$e',
+        );
+      }
+    }
+
+    await _setRemoteAudioMuted(true);
+    notifyListeners();
+  }
+
+  /// Restores remote agent audio and unmutes local mic after a video guide
+  /// WebView closes (unless the user had manually muted before opening it).
+  Future<void> endVideoGuidePlayback() async {
+    if (!_isMicAutoMutedForVideo) return;
+    final restoreMic = !_wasMicMutedBeforeVideo;
+    _isMicAutoMutedForVideo = false;
+    _wasMicMutedBeforeVideo = false;
+
+    await _setRemoteAudioMuted(false);
+
+    if (isLiveConnected && restoreMic && _isMicMuted) {
+      try {
+        await _setMicrophoneEnabled(true);
+        _isMicMuted = false;
+        _debugLog.livekit('Restored microphone after closing video guide');
+      } catch (e) {
+        _debugLog.error(
+          'Failed to restore microphone after video guide',
+          detail: '$e',
+        );
+      }
+    }
+
+    notifyListeners();
+  }
+
+  Future<void> _setMicrophoneEnabled(bool enabled) async {
+    if (_micEnabledSetter != null) {
+      await _micEnabledSetter(enabled);
+      return;
+    }
+    await _room?.localParticipant?.setMicrophoneEnabled(enabled);
+  }
+
+  Future<void> _setRemoteAudioMuted(bool muted) async {
+    if (_remoteAudioMuteSetter != null) {
+      await _remoteAudioMuteSetter(muted);
+      return;
+    }
+    final room = _room;
+    if (room == null) return;
+    for (final participant in room.remoteParticipants.values) {
+      for (final pub in participant.audioTrackPublications) {
+        final track = pub.track;
+        if (track == null) continue;
+        try {
+          if (muted) {
+            await track.disable();
+          } else {
+            await track.enable();
+          }
+        } catch (e) {
+          _debugLog.error(
+            'Failed to ${muted ? "duck" : "restore"} remote audio track',
+            detail: '$e',
+          );
+        }
+      }
+    }
+  }
+
+  @visibleForTesting
+  void setCallStateForTesting(
+    AiLiveCallState state, {
+    bool isMicMuted = false,
+    List<AiLiveShop>? shops,
+    String? sessionCode,
+  }) {
+    _callState = state;
+    _isMicMuted = isMicMuted;
+    if (shops != null) {
+      _currentShops = shops;
+      _hasKnownShopContext = true;
+    }
+    if (sessionCode != null) {
+      _currentSessionCode = sessionCode;
+    }
+    notifyListeners();
   }
 
   Future<void> toggleSpeaker() async {
@@ -953,6 +1129,8 @@ class AiLiveController extends ChangeNotifier {
     _isResumingCall = false;
     _isUserSpeaking = false;
     _isAgentSpeaking = false;
+    _isMicAutoMutedForVideo = false;
+    _wasMicMutedBeforeVideo = false;
     _agentIdentity = null;
     _callState = AiLiveCallState.idle;
     _endingManually = false;
@@ -1021,6 +1199,11 @@ class AiLiveController extends ChangeNotifier {
       })
       ..on<DataReceivedEvent>((event) {
         handleUiDataPacket(event.data, topic: event.topic);
+      })
+      ..on<TrackSubscribedEvent>((event) {
+        if (_isMicAutoMutedForVideo && event.track is RemoteAudioTrack) {
+          unawaited(event.track.disable());
+        }
       })
       ..on<RoomReconnectingEvent>((_) {
         _debugLog.livekit('RoomReconnecting');
@@ -1144,6 +1327,8 @@ class AiLiveController extends ChangeNotifier {
       _handleUiTranscriptPayload(payload, timestampMs: timestampMs);
     } else if (type == 'chart') {
       _handleUiChartPayload(payload, timestampMs: timestampMs);
+    } else if (type == 'sources') {
+      _handleUiSourcesPayload(payload, timestampMs: timestampMs);
     } else if (type == 'text_input_rejected') {
       _handleUiTextInputRejectedPayload(payload, timestampMs: timestampMs);
     } else {
@@ -1151,6 +1336,88 @@ class AiLiveController extends ChangeNotifier {
         'Ignored ai_live.ui packet',
         detail: 'type=${type ?? "null"}',
       );
+    }
+  }
+
+  /// Handles incoming LiveKit RPC `open_deep_link` from the voice agent (§4).
+  /// Always returns a JSON string `{"ok": true}` or `{"ok": false, "reason": "..."}`.
+  @visibleForTesting
+  Future<String> handleOpenDeepLinkRpcPayload(
+    String payload, {
+    String? callerIdentity,
+    String? requestId,
+  }) async {
+    final request = DeepLinkRpcRequest.tryParsePayload(payload);
+    if (request == null || request.deepLink.isEmpty) {
+      _debugLog.error(
+        'RPC open_deep_link invalid payload',
+        detail: 'caller=${callerIdentity ?? "-"} req=${requestId ?? "-"}',
+      );
+      return const DeepLinkRpcResult.failure(
+        DeepLinkRpcResult.reasonUnsupportedRoute,
+      ).toJsonString();
+    }
+
+    _debugLog.livekit(
+      'RPC open_deep_link',
+      detail:
+          '${request.deepLink} (title=${request.title ?? "-"}, caller=${callerIdentity ?? "-"})',
+    );
+
+    final handler = onOpenDeepLinkRpc;
+    if (handler == null) {
+      _debugLog.error('RPC open_deep_link rejected: no app router attached');
+      return const DeepLinkRpcResult.failure(
+        DeepLinkRpcResult.reasonNotAvailable,
+      ).toJsonString();
+    }
+
+    try {
+      final result = await handler(request);
+      _debugLog.livekit(
+        'RPC open_deep_link -> ${result.ok ? "ok" : result.reason ?? "failed"}',
+        detail: request.deepLink,
+      );
+      return result.toJsonString();
+    } catch (e) {
+      _debugLog.error('RPC open_deep_link handler error', detail: '$e');
+      return const DeepLinkRpcResult.failure(
+        DeepLinkRpcResult.reasonNotAvailable,
+      ).toJsonString();
+    }
+  }
+
+  void _handleUiSourcesPayload(
+    Map<String, dynamic> payload, {
+    int? timestampMs,
+  }) {
+    final bundle = AiLiveSourcesBundle.fromJson(payload);
+    if (bundle.isEmpty) {
+      _debugLog.livekit('Ignored empty ai_live.ui sources packet');
+      return;
+    }
+
+    final summary = bundle.sources
+        .map((s) => '${s.sourceType ?? "guide"}:${s.title}')
+        .join(' | ');
+    _debugLog.livekit(
+      'ai_live.ui sources (${bundle.sources.length})',
+      detail: summary.length > 140 ? '${summary.substring(0, 140)}...' : summary,
+    );
+
+    _upsertSourcesBundle(bundle);
+    notifyListeners();
+  }
+
+  void _upsertSourcesBundle(AiLiveSourcesBundle bundle) {
+    final existingIdx = _sourcesBundles.indexWhere(
+      (b) => b.bundleId == bundle.bundleId,
+    );
+    if (existingIdx != -1) {
+      _sourcesBundles[existingIdx] = bundle;
+    } else {
+      _sourcesBundles.add(bundle);
+      _feedEntries.add(_FeedEntry.sources(bundle.bundleId));
     }
   }
 
@@ -1179,7 +1446,9 @@ class AiLiveController extends ChangeNotifier {
       _captions.removeAt(idx);
     }
     final key = '$speaker::$segmentId';
-    _feedEntries.removeWhere((e) => !e.isChart && e.key == key);
+    _feedEntries.removeWhere(
+      (e) => e.kind == _FeedEntryKind.caption && e.key == key,
+    );
   }
 
   void _removeLatestPendingChatCaption() {
@@ -1452,6 +1721,9 @@ class AiLiveController extends ChangeNotifier {
       try {
         room.unregisterTextStreamHandler('lk.transcription');
       } catch (_) {}
+      try {
+        room.unregisterRpcMethod(openDeepLinkRpcMethod);
+      } catch (_) {}
       if (!alreadyDisconnected) {
         try {
           await room.disconnect();
@@ -1490,10 +1762,13 @@ class _ChunkedCaptionSink implements Sink<String> {
   void close() {}
 }
 
+enum _FeedEntryKind { caption, chart, sources }
+
 class _FeedEntry {
-  const _FeedEntry.caption(this.key) : isChart = false;
-  const _FeedEntry.chart(this.key) : isChart = true;
+  const _FeedEntry.caption(this.key) : kind = _FeedEntryKind.caption;
+  const _FeedEntry.chart(this.key) : kind = _FeedEntryKind.chart;
+  const _FeedEntry.sources(this.key) : kind = _FeedEntryKind.sources;
 
   final String key;
-  final bool isChart;
+  final _FeedEntryKind kind;
 }
