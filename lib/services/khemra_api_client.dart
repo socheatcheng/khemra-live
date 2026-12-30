@@ -438,6 +438,8 @@ class KhemraApiClient {
     String? title,
     int? durationSeconds,
     List<int>? waveformPeaks,
+    String? outputLanguage,
+    String? languageCode,
   }) async {
     final payload = <String, dynamic>{
       'meeting_id': meetingId,
@@ -451,10 +453,20 @@ class KhemraApiClient {
     if (waveformPeaks != null) {
       payload['waveform_peaks'] = waveformPeaks;
     }
+    if (outputLanguage != null && outputLanguage.trim().isNotEmpty) {
+      payload['output_language'] =
+          MeetingLanguageInfo.normalizeContentLanguage(outputLanguage);
+    }
+
+    final query = <String, String>{};
+    if (languageCode != null && languageCode.isNotEmpty) {
+      query['language_code'] = languageCode;
+    }
 
     final json = await _sendRequest(
       method: 'POST',
       path: '/api/v19/public/meeting/confirm-upload',
+      queryParameters: query.isEmpty ? null : query,
       authenticated: true,
       body: payload,
     );
@@ -516,12 +528,17 @@ class KhemraApiClient {
   Future<MeetingDetail> getMeetingDetail({
     required int meetingId,
     String? languageCode,
+    String? contentLanguage,
   }) async {
     final query = <String, String>{
       'meeting_id': meetingId.toString(),
     };
     if (languageCode != null && languageCode.isNotEmpty) {
       query['language_code'] = languageCode;
+    }
+    if (contentLanguage != null && contentLanguage.trim().isNotEmpty) {
+      query['content_language'] =
+          MeetingLanguageInfo.normalizeContentLanguage(contentLanguage);
     }
 
     final json = await _sendRequest(
@@ -531,6 +548,35 @@ class KhemraApiClient {
       authenticated: true,
     );
     return MeetingDetail.fromEnvelope(json);
+  }
+
+  /// Switch / translate AI-generated meeting minutes (`summary`, `tasks`,
+  /// `notes`, `next_meeting`) into [targetLanguage] (`KH`, `EN`, `ZH`) with
+  /// persistent server-side caching.
+  Future<TranslateMeetingResponse> translateMeeting({
+    required int meetingId,
+    required String targetLanguage,
+    String? languageCode,
+  }) async {
+    final query = <String, String>{};
+    if (languageCode != null && languageCode.isNotEmpty) {
+      query['language_code'] = languageCode;
+    }
+
+    final json = await _sendRequest(
+      method: 'POST',
+      path: '/api/v19/public/meeting/translate',
+      queryParameters: query.isEmpty ? null : query,
+      authenticated: true,
+      body: {
+        'meeting_id': meetingId,
+        'target_language': MeetingLanguageInfo.normalizeContentLanguage(
+          targetLanguage,
+        ),
+      },
+      timeout: _textMessageTimeout,
+    );
+    return TranslateMeetingResponse.fromEnvelope(json);
   }
 
   Future<MeetingDetail> updateMeeting({
@@ -632,12 +678,17 @@ class KhemraApiClient {
   Future<List<MeetingTask>> listMeetingTasks({
     required int meetingId,
     bool? isCompleted,
+    String? contentLanguage,
   }) async {
     final query = <String, String>{
       'meeting_id': meetingId.toString(),
     };
     if (isCompleted != null) {
       query['is_completed'] = isCompleted ? 'true' : 'false';
+    }
+    if (contentLanguage != null && contentLanguage.trim().isNotEmpty) {
+      query['content_language'] =
+          MeetingLanguageInfo.normalizeContentLanguage(contentLanguage);
     }
 
     final json = await _sendRequest(
@@ -743,11 +794,20 @@ class KhemraApiClient {
 
   Future<List<MeetingNote>> listMeetingNotes({
     required int meetingId,
+    String? contentLanguage,
   }) async {
+    final query = <String, String>{
+      'meeting_id': meetingId.toString(),
+    };
+    if (contentLanguage != null && contentLanguage.trim().isNotEmpty) {
+      query['content_language'] =
+          MeetingLanguageInfo.normalizeContentLanguage(contentLanguage);
+    }
+
     final json = await _sendRequest(
       method: 'GET',
       path: '/api/v19/public/meeting/note/get-list',
-      queryParameters: {'meeting_id': meetingId.toString()},
+      queryParameters: query,
       authenticated: true,
     );
     return MeetingNote.listFromEnvelope(json);
@@ -812,12 +872,21 @@ class KhemraApiClient {
 
   Future<ExportNoteResponse> exportMeetingNoteToKhemra({
     required int noteId,
+    String? contentLanguage,
   }) async {
+    final payload = <String, dynamic>{
+      'note_id': noteId,
+    };
+    if (contentLanguage != null && contentLanguage.trim().isNotEmpty) {
+      payload['content_language'] =
+          MeetingLanguageInfo.normalizeContentLanguage(contentLanguage);
+    }
+
     final json = await _sendRequest(
       method: 'POST',
       path: '/api/v19/public/meeting/note/export-to-khemra',
       authenticated: true,
-      body: {'note_id': noteId},
+      body: payload,
     );
     return ExportNoteResponse.fromEnvelope(json);
   }
@@ -826,11 +895,20 @@ class KhemraApiClient {
 
   Future<NextMeeting?> getNextMeetingDetail({
     required int meetingId,
+    String? contentLanguage,
   }) async {
+    final query = <String, String>{
+      'meeting_id': meetingId.toString(),
+    };
+    if (contentLanguage != null && contentLanguage.trim().isNotEmpty) {
+      query['content_language'] =
+          MeetingLanguageInfo.normalizeContentLanguage(contentLanguage);
+    }
+
     final json = await _sendRequest(
       method: 'GET',
       path: '/api/v19/public/meeting/next-meeting/get-detail',
-      queryParameters: {'meeting_id': meetingId.toString()},
+      queryParameters: query,
       authenticated: true,
     );
     return NextMeeting.fromNullableEnvelope(json);

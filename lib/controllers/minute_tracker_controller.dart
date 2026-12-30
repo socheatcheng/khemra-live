@@ -210,6 +210,7 @@ class MinuteTrackerController extends ChangeNotifier {
     required int durationSeconds,
     List<int>? waveformPeaks,
     required String languageCode,
+    String? outputLanguage,
   }) async {
     final cleanTitle = title.trim();
     if (cleanTitle.isEmpty) {
@@ -287,6 +288,8 @@ class MinuteTrackerController extends ChangeNotifier {
         title: cleanTitle,
         durationSeconds: durationSeconds < 0 ? 0 : durationSeconds,
         waveformPeaks: normalizedPeaks,
+        outputLanguage: outputLanguage,
+        languageCode: languageCode,
       );
 
       _debugLog.info(

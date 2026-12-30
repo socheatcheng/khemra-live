@@ -576,6 +576,182 @@ class MeetingCounts {
   }
 }
 
+class MeetingLanguageInfo {
+  const MeetingLanguageInfo({
+    required this.defaultLanguage,
+    required this.activeLanguage,
+    required this.isTranslated,
+    required this.detectedLanguages,
+    required this.cachedLanguages,
+    required this.supportedLanguages,
+  });
+
+  static const List<String> defaultSupportedLanguages = ['KH', 'EN', 'ZH'];
+
+  final String defaultLanguage;
+  final String activeLanguage;
+  final bool isTranslated;
+  final List<String> detectedLanguages;
+  final List<String> cachedLanguages;
+  final List<String> supportedLanguages;
+
+  /// Normalizes a UI or content language code into a backend minutes content
+  /// language code (`KH`, `EN`, `ZH`). Maps UI `'CH'` -> `'ZH'`.
+  static String normalizeContentLanguage(
+    String? code, {
+    String fallback = 'KH',
+  }) {
+    final upper = code?.trim().toUpperCase() ?? '';
+    if (upper == 'CH' || upper == 'ZH') return 'ZH';
+    if (upper == 'EN') return 'EN';
+    if (upper == 'KH') return 'KH';
+    return upper.isNotEmpty ? upper : fallback;
+  }
+
+  static String shortLabelFor(String code) {
+    switch (normalizeContentLanguage(code, fallback: code)) {
+      case 'KH':
+        return 'KH ខ្មែរ';
+      case 'EN':
+        return 'EN';
+      case 'ZH':
+        return 'ZH 中文';
+      default:
+        return code.toUpperCase();
+    }
+  }
+
+  static String displayNameFor(String code) {
+    switch (normalizeContentLanguage(code, fallback: code)) {
+      case 'KH':
+        return 'Khmer (KH)';
+      case 'EN':
+        return 'English (EN)';
+      case 'ZH':
+        return 'Chinese (ZH)';
+      default:
+        return code.toUpperCase();
+    }
+  }
+
+  bool isCached(String code) {
+    final target = normalizeContentLanguage(code, fallback: code);
+    if (target == defaultLanguage.toUpperCase()) return true;
+    return cachedLanguages.any((c) => c.toUpperCase() == target);
+  }
+
+  MeetingLanguageInfo copyWith({
+    String? defaultLanguage,
+    String? activeLanguage,
+    bool? isTranslated,
+    List<String>? detectedLanguages,
+    List<String>? cachedLanguages,
+    List<String>? supportedLanguages,
+  }) {
+    return MeetingLanguageInfo(
+      defaultLanguage: defaultLanguage ?? this.defaultLanguage,
+      activeLanguage: activeLanguage ?? this.activeLanguage,
+      isTranslated: isTranslated ?? this.isTranslated,
+      detectedLanguages: detectedLanguages ?? this.detectedLanguages,
+      cachedLanguages: cachedLanguages ?? this.cachedLanguages,
+      supportedLanguages: supportedLanguages ?? this.supportedLanguages,
+    );
+  }
+
+  static List<String> _parseLangList(
+    dynamic raw, {
+    List<String> fallback = const [],
+  }) {
+    if (raw is! List) return fallback;
+    final parsed = raw
+        .map((e) => e.toString().trim().toUpperCase())
+        .where((e) => e.isNotEmpty)
+        .toList(growable: false);
+    return parsed.isEmpty ? fallback : parsed;
+  }
+
+  factory MeetingLanguageInfo.fromJson(Map<String, dynamic> json) {
+    final defaultLang = normalizeContentLanguage(
+      json['default_language']?.toString(),
+      fallback: 'KH',
+    );
+    final activeLang = normalizeContentLanguage(
+      json['active_language']?.toString(),
+      fallback: defaultLang,
+    );
+    return MeetingLanguageInfo(
+      defaultLanguage: defaultLang,
+      activeLanguage: activeLang,
+      isTranslated: json['is_translated'] == true,
+      detectedLanguages: _parseLangList(json['detected_languages']),
+      cachedLanguages: _parseLangList(
+        json['cached_languages'],
+        fallback: [defaultLang],
+      ),
+      supportedLanguages: _parseLangList(
+        json['supported_languages'],
+        fallback: defaultSupportedLanguages,
+      ),
+    );
+  }
+}
+
+class TranslateMeetingResponse {
+  const TranslateMeetingResponse({
+    required this.meetingId,
+    required this.cached,
+    required this.languageInfo,
+    this.summary,
+    required this.tasks,
+    required this.notes,
+    this.nextMeeting,
+  });
+
+  final int meetingId;
+  final bool cached;
+  final MeetingLanguageInfo languageInfo;
+  final String? summary;
+  final List<MeetingTask> tasks;
+  final List<MeetingNote> notes;
+  final NextMeeting? nextMeeting;
+
+  factory TranslateMeetingResponse.fromEnvelope(Map<String, dynamic> json) {
+    final data = _extractMessagesData(json);
+    final rawLangInfo = data['language_info'];
+    final rawSummary = data['summary']?.toString().trim();
+    final rawTasks = data['tasks'] is List ? data['tasks'] as List : const [];
+    final rawNotes = data['notes'] is List ? data['notes'] as List : const [];
+    final rawNext = data['next_meeting'];
+
+    return TranslateMeetingResponse(
+      meetingId: _asInt(data['meeting_id']),
+      cached: data['cached'] == true,
+      languageInfo: rawLangInfo is Map<String, dynamic>
+          ? MeetingLanguageInfo.fromJson(rawLangInfo)
+          : const MeetingLanguageInfo(
+              defaultLanguage: 'KH',
+              activeLanguage: 'KH',
+              isTranslated: false,
+              detectedLanguages: [],
+              cachedLanguages: ['KH'],
+              supportedLanguages: MeetingLanguageInfo.defaultSupportedLanguages,
+            ),
+      summary: (rawSummary == null || rawSummary.isEmpty) ? null : rawSummary,
+      tasks: rawTasks
+          .whereType<Map<String, dynamic>>()
+          .map(MeetingTask.fromJson)
+          .toList(),
+      notes: rawNotes
+          .whereType<Map<String, dynamic>>()
+          .map(MeetingNote.fromJson)
+          .toList(),
+      nextMeeting: rawNext is Map<String, dynamic>
+          ? NextMeeting.fromJson(rawNext)
+          : null,
+    );
+  }
+}
+
 class MeetingSummary {
   const MeetingSummary({
     required this.id,
@@ -694,6 +870,7 @@ class MeetingDetail {
     required this.speakers,
     this.latestJob,
     required this.counts,
+    this.languageInfo,
     this.createdAt,
     this.updatedAt,
   });
@@ -713,6 +890,7 @@ class MeetingDetail {
   final List<MeetingSpeaker> speakers;
   final AiProcessingJob? latestJob;
   final MeetingCounts counts;
+  final MeetingLanguageInfo? languageInfo;
   final DateTime? createdAt;
   final DateTime? updatedAt;
 
@@ -725,18 +903,20 @@ class MeetingDetail {
   MeetingDetail copyWith({
     String? title,
     String? summary,
+    bool clearSummary = false,
     String? audioPlaybackUrl,
     String? statusCode,
     String? statusName,
     List<MeetingSpeaker>? speakers,
     AiProcessingJob? latestJob,
     MeetingCounts? counts,
+    MeetingLanguageInfo? languageInfo,
   }) {
     return MeetingDetail(
       id: id,
       createdById: createdById,
       title: title ?? this.title,
-      summary: summary ?? this.summary,
+      summary: clearSummary ? null : (summary ?? this.summary),
       audioFilePath: audioFilePath,
       audioPlaybackUrl: audioPlaybackUrl ?? this.audioPlaybackUrl,
       audioMimeType: audioMimeType,
@@ -748,6 +928,7 @@ class MeetingDetail {
       speakers: speakers ?? this.speakers,
       latestJob: latestJob ?? this.latestJob,
       counts: counts ?? this.counts,
+      languageInfo: languageInfo ?? this.languageInfo,
       createdAt: createdAt,
       updatedAt: updatedAt,
     );
@@ -778,6 +959,7 @@ class MeetingDetail {
         : const [];
     final rawJob = data['latest_job'];
     final rawCounts = data['counts'];
+    final rawLangInfo = data['language_info'];
 
     return MeetingDetail(
       id: _asInt(data['id']),
@@ -808,6 +990,9 @@ class MeetingDetail {
               notes: 0,
               hasNextMeeting: false,
             ),
+      languageInfo: rawLangInfo is Map<String, dynamic>
+          ? MeetingLanguageInfo.fromJson(rawLangInfo)
+          : null,
       createdAt: _parseDate(data['created_at']),
       updatedAt: _parseDate(data['updated_at']),
     );
@@ -937,6 +1122,28 @@ class MeetingTask {
     return null;
   }
 
+  MeetingTask copyWith({
+    MeetingSpeaker? assigneeSpeaker,
+    String? assigneeNameRaw,
+    String? title,
+    String? dueDateText,
+    DateTime? dueAt,
+    bool? isCompleted,
+    int? sortOrder,
+  }) {
+    return MeetingTask(
+      id: id,
+      meetingId: meetingId,
+      assigneeSpeaker: assigneeSpeaker ?? this.assigneeSpeaker,
+      assigneeNameRaw: assigneeNameRaw ?? this.assigneeNameRaw,
+      title: title ?? this.title,
+      dueDateText: dueDateText ?? this.dueDateText,
+      dueAt: dueAt ?? this.dueAt,
+      isCompleted: isCompleted ?? this.isCompleted,
+      sortOrder: sortOrder ?? this.sortOrder,
+    );
+  }
+
   factory MeetingTask.fromJson(Map<String, dynamic> json) {
     final rawSpeaker = json['assignee_speaker'];
     final rawAssigneeName = json['assignee_name_raw']?.toString().trim();
@@ -1034,18 +1241,23 @@ class ExportNoteResponse {
     required this.noteId,
     required this.khemraNoteId,
     required this.isExportedToKhemraNotes,
+    this.exportedLanguage,
   });
 
   final int noteId;
   final int khemraNoteId;
   final bool isExportedToKhemraNotes;
+  final String? exportedLanguage;
 
   factory ExportNoteResponse.fromEnvelope(Map<String, dynamic> json) {
     final data = _extractMessagesData(json);
+    final rawLang = data['exported_language']?.toString().trim();
     return ExportNoteResponse(
       noteId: _asInt(data['note_id']),
       khemraNoteId: _asInt(data['khemra_note_id']),
       isExportedToKhemraNotes: data['is_exported_to_khemra_notes'] == true,
+      exportedLanguage:
+          (rawLang == null || rawLang.isEmpty) ? null : rawLang.toUpperCase(),
     );
   }
 }

@@ -56,6 +56,7 @@ class _RecordOrUploadMeetingSheetState
   final TextEditingController _durationController = TextEditingController();
 
   _CaptureMode _mode = _CaptureMode.record;
+  late String _outputLanguage;
 
   // Recorder state
   AudioRecorder? _recorder;
@@ -78,6 +79,9 @@ class _RecordOrUploadMeetingSheetState
   void initState() {
     super.initState();
     widget.controller.resetUploadState();
+    _outputLanguage = MeetingLanguageInfo.normalizeContentLanguage(
+      widget.languageCode,
+    );
     final now = DateTime.now();
     _titleController.text =
         'Meeting ${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')} '
@@ -335,6 +339,7 @@ class _RecordOrUploadMeetingSheetState
       durationSeconds: parsedDuration < 0 ? 0 : parsedDuration,
       waveformPeaks: _waveformPeaks,
       languageCode: widget.languageCode,
+      outputLanguage: _outputLanguage,
     );
 
     if (meetingId != null && mounted) {
@@ -470,6 +475,58 @@ class _RecordOrUploadMeetingSheetState
                     ),
                   ),
                 ],
+
+                const SizedBox(height: 12),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'AI Minutes Output Language',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        color: KhemraColors.navyPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        for (final code
+                            in MeetingLanguageInfo.defaultSupportedLanguages)
+                          ChoiceChip(
+                            label: Text(
+                              MeetingLanguageInfo.shortLabelFor(code),
+                            ),
+                            selected: _outputLanguage == code,
+                            selectedColor: KhemraColors.navyPrimary,
+                            backgroundColor: KhemraColors.canvas,
+                            labelStyle: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: _outputLanguage == code
+                                  ? Colors.white
+                                  : KhemraColors.textSecondary,
+                              fontFamilyFallback: KhemraTheme.fontFallbacks,
+                            ),
+                            onSelected: busy
+                                ? null
+                                : (_) =>
+                                    setState(() => _outputLanguage = code),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    const Text(
+                      'Default language for initial summary, tasks, notes & next meeting (switchable later).',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: KhemraColors.textMuted,
+                      ),
+                    ),
+                  ],
+                ),
 
                 if (busy) ...[
                   const SizedBox(height: 14),

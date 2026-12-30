@@ -63,6 +63,14 @@ class MeetingDetailController extends ChangeNotifier {
   bool _hasLoadedNextMeeting = false;
   bool _isSavingNextMeeting = false;
 
+  // On-screen minutes translation state
+  String? _activeContentLanguage;
+  bool _isTranslating = false;
+  String? _translatingTargetLanguage;
+  bool _isTranslatingUncached = false;
+  bool _hasPendingTranslationDelta = false;
+  String? _lastFailedTranslateLanguage;
+
   // Getters
   MeetingDetail? get detail => _detail;
   MeetingStatusPollResponse? get lastPoll => _lastPoll;
@@ -94,9 +102,34 @@ class MeetingDetailController extends ChangeNotifier {
   bool get hasLoadedNextMeeting => _hasLoadedNextMeeting;
   bool get isSavingNextMeeting => _isSavingNextMeeting;
 
+  MeetingLanguageInfo? get languageInfo => _detail?.languageInfo;
+  String get activeContentLanguage =>
+      _activeContentLanguage ??
+      _detail?.languageInfo?.activeLanguage ??
+      MeetingLanguageInfo.normalizeContentLanguage(languageCode);
+  bool get isViewingTranslation => _detail?.languageInfo?.isTranslated ?? false;
+  bool get isTranslating => _isTranslating;
+  String? get translatingTargetLanguage => _translatingTargetLanguage;
+  bool get isTranslatingUncached => _isTranslating && _isTranslatingUncached;
+  bool get hasPendingTranslationDelta => _hasPendingTranslationDelta;
+  String? get lastFailedTranslateLanguage => _lastFailedTranslateLanguage;
+
+  /// Content language query/body param passed on read-only overlay requests
+  /// and Khemra Notes exports whenever the user is viewing a translated view.
+  String? get _contentLanguageParam {
+    final active = _activeContentLanguage;
+    if (active == null || active.isEmpty) return null;
+    final defaultLang = _detail?.languageInfo?.defaultLanguage;
+    if (defaultLang != null && active == defaultLang && !isViewingTranslation) {
+      return null;
+    }
+    return active;
+  }
+
   void clearBannerMessages() {
     _errorMessage = null;
     _infoMessage = null;
+    _lastFailedTranslateLanguage = null;
     _safeNotify();
   }
 
@@ -113,8 +146,12 @@ class MeetingDetailController extends ChangeNotifier {
       final fetched = await _api.getMeetingDetail(
         meetingId: meetingId,
         languageCode: languageCode,
+        contentLanguage: _contentLanguageParam,
       );
       _detail = fetched;
+      if (fetched.languageInfo != null) {
+        _activeContentLanguage = fetched.languageInfo!.activeLanguage;
+      }
 
       if (fetched.isInProgress) {
         _startPolling();
@@ -150,6 +187,7 @@ class MeetingDetailController extends ChangeNotifier {
       final fetched = await _api.getMeetingDetail(
         meetingId: meetingId,
         languageCode: languageCode,
+        contentLanguage: _contentLanguageParam,
       );
       _detail = fetched;
       _debugLog.info('Refreshed pre-signed audio playback URL for #$meetingId');
@@ -158,6 +196,132 @@ class MeetingDetailController extends ChangeNotifier {
     } catch (e) {
       _debugLog.error('Failed to refresh playback URL', detail: '$e');
       return null;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Minutes Language Translation (POST /api/v19/public/meeting/translate)
+  // ---------------------------------------------------------------------------
+
+  /// Switches or translates AI-generated minutes (`summary`, `tasks`, `notes`,
+  /// `next_meeting`) into [targetLanguage] (`KH`, `EN`, `ZH`) in a single
+  /// round-trip. Transcript segments remain in their original spoken languages.
+  Future<bool> translateToLanguage(
+    String targetLanguage, {
+    bool forceRefresh = false,
+  }) async {
+    final normalized = MeetingLanguageInfo.normalizeContentLanguage(
+      targetLanguage,
+    );
+    if (_detail == null || !_detail!.isCompleted) {
+      _errorMessage = 'Translation is available once AI processing completes.';
+      _safeNotify();
+      return false;
+    }
+    if (_isTranslating) return false;
+
+    final currentInfo = _detail!.languageInfo;
+    if (!forceRefresh &&
+        !_hasPendingTranslationDelta &&
+        currentInfo != null &&
+        currentInfo.activeLanguage == normalized) {
+      return true;
+    }
+
+    final isUncached =
+        forceRefresh ||
+        _hasPendingTranslationDelta ||
+        !(currentInfo?.isCached(normalized) ?? false);
+
+    _isTranslating = true;
+    _translatingTargetLanguage = normalized;
+    _isTranslatingUncached = isUncached;
+    _errorMessage = null;
+    _lastFailedTranslateLanguage = null;
+    _safeNotify();
+
+    try {
+      final res = await _api.translateMeeting(
+        meetingId: meetingId,
+        targetLanguage: normalized,
+        languageCode: languageCode,
+      );
+
+      _activeContentLanguage = res.languageInfo.activeLanguage;
+      _hasPendingTranslationDelta = false;
+
+      if (_detail != null) {
+        _detail = _detail!.copyWith(
+          summary: res.summary,
+          clearSummary: res.summary == null,
+          languageInfo: res.languageInfo,
+          counts: _detail!.counts.copyWith(
+            tasks: res.tasks.length,
+            notes: res.notes.length,
+            hasNextMeeting: res.nextMeeting != null,
+          ),
+        );
+      }
+
+      final filteredTasks = switch (_taskFilter) {
+        MeetingTaskFilter.all => res.tasks,
+        MeetingTaskFilter.open =>
+          res.tasks.where((t) => !t.isCompleted).toList(),
+        MeetingTaskFilter.completed =>
+          res.tasks.where((t) => t.isCompleted).toList(),
+      };
+      _tasks
+        ..clear()
+        ..addAll(filteredTasks);
+
+      _notes
+        ..clear()
+        ..addAll(res.notes);
+
+      _nextMeeting = res.nextMeeting;
+      _hasLoadedNextMeeting = true;
+
+      final label = MeetingLanguageInfo.displayNameFor(
+        res.languageInfo.activeLanguage,
+      );
+      if (res.languageInfo.isTranslated) {
+        _infoMessage = res.cached
+            ? 'Switched minutes to $label.'
+            : 'Translated minutes to $label.';
+      } else {
+        _infoMessage = 'Showing original minutes ($label).';
+      }
+
+      _debugLog.info(
+        'Meeting #$meetingId minutes -> ${res.languageInfo.activeLanguage}',
+        detail:
+            'cached=${res.cached}, tasks=${res.tasks.length}, notes=${res.notes.length}',
+      );
+      return true;
+    } on ApiException catch (e) {
+      if (e.isAiGatewayQuotaExceeded) {
+        _errorMessage =
+            'AI translation quota limit reached. ${e.displayMessage}';
+      } else if (e.isAiGatewayRateLimited) {
+        _lastFailedTranslateLanguage = normalized;
+        _errorMessage =
+            'AI translation rate limit reached. Please retry shortly.';
+      } else if (e.isAiGatewayError || e.statusCode == 0) {
+        _lastFailedTranslateLanguage = normalized;
+        _errorMessage = e.displayMessage;
+      } else {
+        _errorMessage = e.displayMessage;
+      }
+      return false;
+    } catch (e) {
+      _lastFailedTranslateLanguage = normalized;
+      _errorMessage = e.toString();
+      return false;
+    } finally {
+      _isTranslating = false;
+      _translatingTargetLanguage = null;
+      _isTranslatingUncached = false;
+      _safeNotify();
     }
   }
 
@@ -273,12 +437,19 @@ class MeetingDetailController extends ChangeNotifier {
     _safeNotify();
 
     try {
+      final previousLangInfo = _detail?.languageInfo;
+      final wasTranslated = isViewingTranslation;
       final updated = await _api.updateMeeting(
         meetingId: meetingId,
         title: title,
         summary: summary,
       );
-      _detail = updated;
+      _detail = updated.languageInfo == null && previousLangInfo != null
+          ? updated.copyWith(languageInfo: previousLangInfo)
+          : updated;
+      if (wasTranslated) {
+        _hasPendingTranslationDelta = true;
+      }
       _infoMessage = 'Meeting details updated.';
       return true;
     } on ApiException catch (e) {
@@ -428,6 +599,7 @@ class MeetingDetailController extends ChangeNotifier {
       final results = await _api.listMeetingTasks(
         meetingId: meetingId,
         isCompleted: isCompletedParam,
+        contentLanguage: _contentLanguageParam,
       );
       _tasks
         ..clear()
@@ -466,7 +638,10 @@ class MeetingDetailController extends ChangeNotifier {
                 !updated.isCompleted)) {
           _tasks.removeAt(idx);
         } else {
-          _tasks[idx] = updated;
+          // Preserve translated task text when toggling completion in a translated view.
+          _tasks[idx] = isViewingTranslation
+              ? _tasks[idx].copyWith(isCompleted: updated.isCompleted)
+              : updated;
         }
       }
       _safeNotify();
@@ -507,6 +682,9 @@ class MeetingDetailController extends ChangeNotifier {
           counts: _detail!.counts.copyWith(tasks: _detail!.counts.tasks + 1),
         );
       }
+      if (isViewingTranslation) {
+        _hasPendingTranslationDelta = true;
+      }
       _infoMessage = 'Task added.';
       _safeNotify();
       return true;
@@ -543,6 +721,9 @@ class MeetingDetailController extends ChangeNotifier {
       final idx = _tasks.indexWhere((t) => t.id == taskId);
       if (idx != -1) {
         _tasks[idx] = updated;
+      }
+      if (isViewingTranslation) {
+        _hasPendingTranslationDelta = true;
       }
       _infoMessage = 'Task updated.';
       _safeNotify();
@@ -589,7 +770,10 @@ class MeetingDetailController extends ChangeNotifier {
     _safeNotify();
 
     try {
-      final results = await _api.listMeetingNotes(meetingId: meetingId);
+      final results = await _api.listMeetingNotes(
+        meetingId: meetingId,
+        contentLanguage: _contentLanguageParam,
+      );
       _notes
         ..clear()
         ..addAll(results);
@@ -621,6 +805,9 @@ class MeetingDetailController extends ChangeNotifier {
           counts: _detail!.counts.copyWith(notes: _notes.length),
         );
       }
+      if (isViewingTranslation) {
+        _hasPendingTranslationDelta = true;
+      }
       _infoMessage = 'Note added.';
       _safeNotify();
       return true;
@@ -649,6 +836,9 @@ class MeetingDetailController extends ChangeNotifier {
       final idx = _notes.indexWhere((n) => n.id == noteId);
       if (idx != -1) {
         _notes[idx] = updated;
+      }
+      if (isViewingTranslation) {
+        _hasPendingTranslationDelta = true;
       }
       _infoMessage = 'Note updated.';
       _safeNotify();
@@ -693,15 +883,21 @@ class MeetingDetailController extends ChangeNotifier {
     _safeNotify();
 
     try {
-      final res = await _api.exportMeetingNoteToKhemra(noteId: noteId);
+      final res = await _api.exportMeetingNoteToKhemra(
+        noteId: noteId,
+        contentLanguage: _contentLanguageParam,
+      );
       final idx = _notes.indexWhere((n) => n.id == noteId);
       if (idx != -1) {
         _notes[idx] = _notes[idx].copyWith(
           isExportedToKhemraNotes: res.isExportedToKhemraNotes,
         );
       }
+      final langSuffix = res.exportedLanguage != null
+          ? ' • ${res.exportedLanguage}'
+          : '';
       _infoMessage =
-          'Exported to Khemra Notes (Note #${res.khemraNoteId}).';
+          'Exported to Khemra Notes (Note #${res.khemraNoteId}$langSuffix).';
       return res;
     } on ApiException catch (e) {
       _errorMessage = e.displayMessage;
@@ -724,7 +920,10 @@ class MeetingDetailController extends ChangeNotifier {
     _safeNotify();
 
     try {
-      _nextMeeting = await _api.getNextMeetingDetail(meetingId: meetingId);
+      _nextMeeting = await _api.getNextMeetingDetail(
+        meetingId: meetingId,
+        contentLanguage: _contentLanguageParam,
+      );
       _hasLoadedNextMeeting = true;
       if (_detail != null) {
         _detail = _detail!.copyWith(
@@ -768,6 +967,9 @@ class MeetingDetailController extends ChangeNotifier {
         _detail = _detail!.copyWith(
           counts: _detail!.counts.copyWith(hasNextMeeting: true),
         );
+      }
+      if (isViewingTranslation) {
+        _hasPendingTranslationDelta = true;
       }
       _infoMessage = 'Next meeting saved.';
       return true;

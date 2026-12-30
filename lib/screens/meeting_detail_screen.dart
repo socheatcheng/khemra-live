@@ -299,6 +299,17 @@ class _MeetingDetailScreenState extends State<MeetingDetailScreen>
                       _InlineNoticeBanner(
                         message: _controller.errorMessage!,
                         isError: true,
+                        actionLabel:
+                            _controller.lastFailedTranslateLanguage != null
+                                ? 'Retry'
+                                : null,
+                        onAction:
+                            _controller.lastFailedTranslateLanguage != null
+                                ? () => _controller.translateToLanguage(
+                                    _controller.lastFailedTranslateLanguage!,
+                                    forceRefresh: true,
+                                  )
+                                : null,
                         onDismiss: _controller.clearBannerMessages,
                       ),
                     if (_controller.infoMessage != null)
@@ -308,7 +319,7 @@ class _MeetingDetailScreenState extends State<MeetingDetailScreen>
                         onDismiss: _controller.clearBannerMessages,
                       ),
 
-                    // Top overview: processing status banner + audio player + summary
+                    // Top overview: processing status banner + audio player + language bar + summary
                     if (detail != null)
                       Padding(
                         padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
@@ -334,11 +345,36 @@ class _MeetingDetailScreenState extends State<MeetingDetailScreen>
                                   _controller.refreshPlaybackUrl,
                               controller: _audioController,
                             ),
+                            if (detail.isCompleted) ...[
+                              const SizedBox(height: 8),
+                              _MinutesLanguageBar(
+                                languageInfo: detail.languageInfo,
+                                activeLanguage:
+                                    _controller.activeContentLanguage,
+                                isTranslating: _controller.isTranslating,
+                                isTranslatingUncached:
+                                    _controller.isTranslatingUncached,
+                                translatingTargetLanguage:
+                                    _controller.translatingTargetLanguage,
+                                hasPendingDelta:
+                                    _controller.hasPendingTranslationDelta,
+                                onSelectLanguage: (code) =>
+                                    _controller.translateToLanguage(code),
+                                onSyncDelta: () =>
+                                    _controller.translateToLanguage(
+                                      _controller.activeContentLanguage,
+                                      forceRefresh: true,
+                                    ),
+                              ),
+                            ],
                             if (detail.summary != null) ...[
                               const SizedBox(height: 8),
                               _ExecutiveSummaryCard(
                                 summary: detail.summary!,
                                 expanded: _summaryExpanded,
+                                languageBadge: _controller.isViewingTranslation
+                                    ? _controller.activeContentLanguage
+                                    : null,
                                 onToggle: () => setState(
                                   () => _summaryExpanded = !_summaryExpanded,
                                 ),
@@ -443,6 +479,31 @@ class _MeetingDetailScreenState extends State<MeetingDetailScreen>
                           : null,
                 ),
               ),
+              if (_controller.isViewingTranslation) ...[
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.record_voice_over_outlined,
+                      size: 13.5,
+                      color: KhemraColors.textMuted,
+                    ),
+                    const SizedBox(width: 5),
+                    Expanded(
+                      child: Text(
+                        (detail?.languageInfo?.detectedLanguages.isNotEmpty ??
+                                false)
+                            ? 'Transcript remains in original spoken languages (${detail!.languageInfo!.detectedLanguages.join(", ")}).'
+                            : 'Transcript remains in original spoken language.',
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          color: KhemraColors.textMuted,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
               if (speakers.isNotEmpty) ...[
                 const SizedBox(height: 8),
                 SingleChildScrollView(
@@ -1019,6 +1080,8 @@ class _MeetingDetailScreenState extends State<MeetingDetailScreen>
                                       label: Text(
                                         exported
                                             ? 'Exported to Khemra Notes'
+                                            : _controller.isViewingTranslation
+                                            ? 'Export to Khemra Notes (${_controller.activeContentLanguage})'
                                             : 'Export to Khemra Notes',
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
@@ -1301,14 +1364,19 @@ class _InlineNoticeBanner extends StatelessWidget {
     required this.message,
     required this.isError,
     required this.onDismiss,
+    this.actionLabel,
+    this.onAction,
   });
 
   final String message;
   final bool isError;
   final VoidCallback onDismiss;
+  final String? actionLabel;
+  final VoidCallback? onAction;
 
   @override
   Widget build(BuildContext context) {
+    final fg = isError ? KhemraColors.liveRed : KhemraColors.positiveGreen;
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
@@ -1321,25 +1389,292 @@ class _InlineNoticeBanner extends StatelessWidget {
               style: TextStyle(
                 fontSize: 12.5,
                 fontWeight: FontWeight.w600,
-                color: isError
-                    ? KhemraColors.liveRed
-                    : KhemraColors.positiveGreen,
+                color: fg,
               ),
             ),
           ),
+          if (actionLabel != null && onAction != null)
+            TextButton(
+              onPressed: onAction,
+              style: TextButton.styleFrom(
+                foregroundColor: fg,
+                minimumSize: const Size(0, 28),
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                textStyle: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              child: Text(actionLabel!),
+            ),
           IconButton(
             onPressed: onDismiss,
             icon: Icon(
               Icons.close_rounded,
               size: 17,
-              color: isError
-                  ? KhemraColors.liveRed
-                  : KhemraColors.positiveGreen,
+              color: fg,
             ),
             constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
             padding: EdgeInsets.zero,
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _MinutesLanguageBar extends StatelessWidget {
+  const _MinutesLanguageBar({
+    required this.languageInfo,
+    required this.activeLanguage,
+    required this.isTranslating,
+    required this.isTranslatingUncached,
+    required this.translatingTargetLanguage,
+    required this.hasPendingDelta,
+    required this.onSelectLanguage,
+    required this.onSyncDelta,
+  });
+
+  final MeetingLanguageInfo? languageInfo;
+  final String activeLanguage;
+  final bool isTranslating;
+  final bool isTranslatingUncached;
+  final String? translatingTargetLanguage;
+  final bool hasPendingDelta;
+  final ValueChanged<String> onSelectLanguage;
+  final VoidCallback onSyncDelta;
+
+  @override
+  Widget build(BuildContext context) {
+    final supported =
+        languageInfo?.supportedLanguages ??
+        MeetingLanguageInfo.defaultSupportedLanguages;
+    final detected = languageInfo?.detectedLanguages ?? const <String>[];
+    final isTranslated = languageInfo?.isTranslated ?? false;
+    final defaultLang = languageInfo?.defaultLanguage;
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+      decoration: BoxDecoration(
+        color: KhemraColors.surface,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: KhemraColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(
+                Icons.translate_rounded,
+                size: 15,
+                color: KhemraColors.navyPrimary,
+              ),
+              const SizedBox(width: 6),
+              const Text(
+                'Minutes Language',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: KhemraColors.navyPrimary,
+                ),
+              ),
+              if (isTranslated) ...[
+                const SizedBox(width: 6),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 1.5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: KhemraColors.drawerHighlight,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: const Text(
+                    'Translated',
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                      color: KhemraColors.navyPrimary,
+                    ),
+                  ),
+                ),
+              ],
+              if (hasPendingDelta && !isTranslating) ...[
+                const SizedBox(width: 6),
+                InkWell(
+                  onTap: onSyncDelta,
+                  borderRadius: BorderRadius.circular(999),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: KhemraColors.warningAmberSoft,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.sync_rounded,
+                          size: 11.5,
+                          color: KhemraColors.warningAmber,
+                        ),
+                        SizedBox(width: 3),
+                        Text(
+                          'Sync edits',
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w700,
+                            color: KhemraColors.warningAmber,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+              if (detected.isNotEmpty)
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: Padding(
+                      padding: const EdgeInsets.only(left: 8),
+                      child: Text(
+                        'Spoken: ${detected.join(", ")}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 10.5,
+                          color: KhemraColors.textMuted,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 7),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                for (final code in supported)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: _LanguageSwitchPill(
+                      code: code,
+                      label: MeetingLanguageInfo.shortLabelFor(code),
+                      isSelected: activeLanguage == code,
+                      isDefault: defaultLang == code,
+                      isCached: languageInfo?.isCached(code) ?? false,
+                      showSpinner:
+                          isTranslatingUncached &&
+                          translatingTargetLanguage == code,
+                      enabled: !isTranslating,
+                      onTap: () => onSelectLanguage(code),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          if (isTranslatingUncached && translatingTargetLanguage != null) ...[
+            const SizedBox(height: 6),
+            Text(
+              'Translating minutes to ${MeetingLanguageInfo.displayNameFor(translatingTargetLanguage!)}…',
+              style: const TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                color: KhemraColors.navyPrimary,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _LanguageSwitchPill extends StatelessWidget {
+  const _LanguageSwitchPill({
+    required this.code,
+    required this.label,
+    required this.isSelected,
+    required this.isDefault,
+    required this.isCached,
+    required this.showSpinner,
+    required this.enabled,
+    required this.onTap,
+  });
+
+  final String code;
+  final String label;
+  final bool isSelected;
+  final bool isDefault;
+  final bool isCached;
+  final bool showSpinner;
+  final bool enabled;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final bg = isSelected ? KhemraColors.navyPrimary : KhemraColors.canvas;
+    final border = isSelected
+        ? KhemraColors.navyPrimary
+        : KhemraColors.border;
+    final fg = isSelected ? Colors.white : KhemraColors.textPrimary;
+
+    return Tooltip(
+      message: isDefault
+          ? '${MeetingLanguageInfo.displayNameFor(code)} (Original)'
+          : isCached
+          ? '${MeetingLanguageInfo.displayNameFor(code)} (Cached • instant)'
+          : 'Translate to ${MeetingLanguageInfo.displayNameFor(code)}',
+      child: InkWell(
+        onTap: enabled ? onTap : null,
+        borderRadius: BorderRadius.circular(10),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: border),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (showSpinner) ...[
+                SizedBox(
+                  width: 11,
+                  height: 11,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 1.8,
+                    color: isSelected ? Colors.white : KhemraColors.navyPrimary,
+                  ),
+                ),
+                const SizedBox(width: 5),
+              ] else if (isCached && !isSelected) ...[
+                const Icon(
+                  Icons.bolt_rounded,
+                  size: 12.5,
+                  color: KhemraColors.positiveGreen,
+                ),
+                const SizedBox(width: 2),
+              ],
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                  color: fg,
+                  fontFamilyFallback: KhemraTheme.fontFallbacks,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -1519,11 +1854,13 @@ class _ExecutiveSummaryCard extends StatelessWidget {
     required this.summary,
     required this.expanded,
     required this.onToggle,
+    this.languageBadge,
   });
 
   final String summary;
   final bool expanded;
   final VoidCallback onToggle;
+  final String? languageBadge;
 
   @override
   Widget build(BuildContext context) {
@@ -1555,6 +1892,28 @@ class _ExecutiveSummaryCard extends StatelessWidget {
                     color: KhemraColors.navyPrimary,
                   ),
                 ),
+                if (languageBadge != null) ...[
+                  const SizedBox(width: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 5.5,
+                      vertical: 1,
+                    ),
+                    decoration: BoxDecoration(
+                      color: KhemraColors.canvas,
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(color: KhemraColors.border),
+                    ),
+                    child: Text(
+                      languageBadge!,
+                      style: const TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        color: KhemraColors.navyPrimary,
+                      ),
+                    ),
+                  ),
+                ],
                 const Spacer(),
                 Icon(
                   expanded

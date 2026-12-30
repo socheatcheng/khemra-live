@@ -890,5 +890,387 @@ void main() {
       expect(succeeded.hasEta, isFalse);
       expect(succeeded.estimatedTimeLabel, isNull);
     });
+
+    test('confirm-upload sends output_language and normalizes CH -> ZH', () async {
+      late Map<String, dynamic> confirmBody;
+      final mockClient = MockClient((req) async {
+        if (req.url.path == '/api/v19/public/meeting/confirm-upload') {
+          confirmBody = jsonDecode(req.body) as Map<String, dynamic>;
+          return _jsonRes({
+            'messages': {
+              'devcode': 'MT200',
+              'text': 'Meeting queued for AI processing.',
+              'data': {
+                'meeting_id': 15,
+                'job_id': 11,
+                'external_job_id': 'celery-zh',
+                'status_code': 'QUEUED',
+              },
+            },
+          });
+        }
+        return http.Response('Not found', 404);
+      });
+
+      final api = KhemraApiClient(
+        storage: storage,
+        debugLog: debugLog,
+        httpClient: mockClient,
+      );
+
+      final res = await api.confirmMeetingUpload(
+        meetingId: 15,
+        durationSeconds: 45,
+        outputLanguage: 'CH',
+        languageCode: 'CH',
+      );
+      expect(res.jobId, 11);
+      expect(confirmBody['output_language'], 'ZH');
+    });
+
+    test(
+      'POST /public/meeting/translate updates summary, tasks (filtered), notes, next_meeting and preserves transcripts + content_language overlays',
+      () async {
+        String? lastExportContentLang;
+        String? lastTaskListContentLang;
+        String? lastNoteListContentLang;
+        String? lastNextMeetingContentLang;
+        String? lastDetailContentLang;
+        final translateRequests = <Map<String, dynamic>>[];
+
+        final mockClient = MockClient((req) async {
+          switch ('${req.method} ${req.url.path}') {
+            case 'GET /api/v19/public/meeting/get-detail':
+              lastDetailContentLang = req.url.queryParameters['content_language'];
+              return _jsonRes({
+                'messages': {
+                  'devcode': 'MT200',
+                  'text': 'Success',
+                  'data': {
+                    'id': 15,
+                    'created_by_id': 42,
+                    'title': 'Weekly Product Sync',
+                    'summary': lastDetailContentLang == 'EN'
+                        ? 'Executive summary in English'
+                        : 'សេចក្ដីសង្ខេបជាភាសាខ្មែរ',
+                    'audio_file_path': 'a.m4a',
+                    'audio_playback_url': 'https://bucket.s3.amazonaws.com/a.m4a',
+                    'audio_mime_type': 'audio/mp4',
+                    'audio_file_size_bytes': 1024,
+                    'duration_seconds': 60,
+                    'waveform_peaks': [10, 50, 90],
+                    'meeting_status_ref': {'id': 4, 'code': 'COMPLETED'},
+                    'meeting_status': {
+                      'id': 4,
+                      'name': 'Completed',
+                      'language_code': 'EN',
+                    },
+                    'speakers': [],
+                    'counts': {
+                      'transcript_segments': 1,
+                      'tasks': 2,
+                      'notes': 1,
+                      'has_next_meeting': true,
+                    },
+                    'language_info': {
+                      'default_language': 'KH',
+                      'active_language': lastDetailContentLang ?? 'KH',
+                      'is_translated': lastDetailContentLang == 'EN',
+                      'detected_languages': ['KH', 'EN', 'ZH'],
+                      'cached_languages': ['KH'],
+                      'supported_languages': ['KH', 'EN', 'ZH'],
+                    },
+                  },
+                },
+              });
+            case 'GET /api/v19/public/meeting/transcript/get-list':
+              return _jsonRes({
+                'data': {
+                  'count': 1,
+                  'next': null,
+                  'previous': null,
+                  'results': [
+                    {
+                      'id': 501,
+                      'meeting_id': 15,
+                      'start_time_ms': 0,
+                      'end_time_ms': 2500,
+                      'content': 'សួស្តីអ្នកទាំងអស់គ្នា',
+                      'sequence_order': 1,
+                    },
+                  ],
+                },
+              });
+            case 'GET /api/v19/public/meeting/task/get-list':
+              lastTaskListContentLang =
+                  req.url.queryParameters['content_language'];
+              return _jsonRes({
+                'messages': {
+                  'devcode': 'MT200',
+                  'text': 'Success',
+                  'data': {
+                    'active_language': lastTaskListContentLang ?? 'KH',
+                    'is_translated': lastTaskListContentLang == 'EN',
+                    'results': [
+                      {
+                        'id': 301,
+                        'meeting_id': 15,
+                        'title': 'បញ្ចប់ UI',
+                        'is_completed': false,
+                        'sort_order': 0,
+                      },
+                      {
+                        'id': 302,
+                        'meeting_id': 15,
+                        'title': 'សាកល្បង API',
+                        'is_completed': true,
+                        'sort_order': 1,
+                      },
+                    ],
+                  },
+                },
+              });
+            case 'PUT /api/v19/public/meeting/task/update':
+              // Backend returns base (Khmer) title on toggle
+              return _jsonRes({
+                'messages': {
+                  'devcode': 'MT200',
+                  'text': 'Updated',
+                  'data': {
+                    'id': 301,
+                    'meeting_id': 15,
+                    'title': 'បញ្ចប់ UI',
+                    'is_completed': true,
+                    'sort_order': 0,
+                  },
+                },
+              });
+            case 'GET /api/v19/public/meeting/note/get-list':
+              lastNoteListContentLang =
+                  req.url.queryParameters['content_language'];
+              return _jsonRes({
+                'messages': {
+                  'devcode': 'MT200',
+                  'text': 'Success',
+                  'data': {
+                    'active_language': lastNoteListContentLang ?? 'KH',
+                    'is_translated': lastNoteListContentLang == 'EN',
+                    'results': [
+                      {
+                        'id': 401,
+                        'meeting_id': 15,
+                        'content': 'យល់ព្រមដាក់ដំណើរការ V1',
+                        'sort_order': 0,
+                        'is_exported_to_khemra_notes': false,
+                      },
+                    ],
+                  },
+                },
+              });
+            case 'POST /api/v19/public/meeting/note/export-to-khemra':
+              final body = jsonDecode(req.body) as Map<String, dynamic>;
+              lastExportContentLang = body['content_language']?.toString();
+              return _jsonRes({
+                'messages': {
+                  'devcode': 'MT201',
+                  'text': 'Exported',
+                  'data': {
+                    'note_id': 401,
+                    'khemra_note_id': 8821,
+                    'is_exported_to_khemra_notes': true,
+                    'exported_language': lastExportContentLang ?? 'KH',
+                  },
+                },
+              }, 201);
+            case 'GET /api/v19/public/meeting/next-meeting/get-detail':
+              lastNextMeetingContentLang =
+                  req.url.queryParameters['content_language'];
+              return _jsonRes({
+                'messages': {
+                  'devcode': 'MT200',
+                  'text': 'Success',
+                  'data': {
+                    'id': 21,
+                    'meeting_id': 15,
+                    'title': 'កិច្ចប្រជុំពិនិត្យ V1',
+                    'location': 'Google Meet',
+                    'agenda': ['ពិនិត្យ UI'],
+                  },
+                },
+              });
+            case 'POST /api/v19/public/meeting/translate':
+              final body = jsonDecode(req.body) as Map<String, dynamic>;
+              translateRequests.add(body);
+              return _jsonRes({
+                'messages': {
+                  'devcode': 'MT200',
+                  'text': 'Success',
+                  'data': {
+                    'meeting_id': 15,
+                    'cached': false,
+                    'language_info': {
+                      'default_language': 'KH',
+                      'active_language': 'EN',
+                      'is_translated': true,
+                      'detected_languages': ['KH', 'EN', 'ZH'],
+                      'cached_languages': ['KH', 'EN'],
+                      'supported_languages': ['KH', 'EN', 'ZH'],
+                    },
+                    'summary': 'Executive summary in English',
+                    'tasks': [
+                      {
+                        'id': 301,
+                        'meeting_id': 15,
+                        'title': 'Finalize Flutter audio player UI',
+                        'due_date_text': 'Friday 5:00 PM',
+                        'is_completed': false,
+                        'sort_order': 0,
+                      },
+                      {
+                        'id': 302,
+                        'meeting_id': 15,
+                        'title': 'Test API endpoints',
+                        'is_completed': true,
+                        'sort_order': 1,
+                      },
+                    ],
+                    'notes': [
+                      {
+                        'id': 401,
+                        'meeting_id': 15,
+                        'content': 'Agreed to launch V1 on December 28.',
+                        'sort_order': 0,
+                        'is_exported_to_khemra_notes': false,
+                      },
+                    ],
+                    'next_meeting': {
+                      'id': 21,
+                      'meeting_id': 15,
+                      'title': 'V1 Launch Readiness Review',
+                      'scheduled_text': 'Next Thursday at 10:00 AM',
+                      'location': 'Google Meet',
+                      'agenda': ['Demo Flutter 4-tab UI'],
+                    },
+                  },
+                },
+              });
+            default:
+              return http.Response('Not found', 404);
+          }
+        });
+
+        final api = KhemraApiClient(
+          storage: storage,
+          debugLog: debugLog,
+          httpClient: mockClient,
+        );
+        final ctrl = MeetingDetailController(
+          api: api,
+          debugLog: debugLog,
+          meetingId: 15,
+          languageCode: 'EN',
+        );
+
+        await ctrl.initialize();
+        expect(ctrl.detail?.languageInfo?.defaultLanguage, 'KH');
+        expect(ctrl.detail?.languageInfo?.isCached('EN'), isFalse);
+        expect(ctrl.detail?.summary, 'សេចក្ដីសង្ខេបជាភាសាខ្មែរ');
+        expect(ctrl.transcripts.single.content, 'សួស្តីអ្នកទាំងអស់គ្នា');
+
+        // Filter tasks to open before translating to verify filter preservation
+        await ctrl.setTaskFilter(MeetingTaskFilter.open);
+
+        final ok = await ctrl.translateToLanguage('EN');
+        expect(ok, isTrue);
+        expect(translateRequests.single['meeting_id'], 15);
+        expect(translateRequests.single['target_language'], 'EN');
+        expect(ctrl.isViewingTranslation, isTrue);
+        expect(ctrl.activeContentLanguage, 'EN');
+        expect(ctrl.detail?.summary, 'Executive summary in English');
+        // Filtered to open tasks only (id 301) while total count stays 2
+        expect(ctrl.tasks.length, 1);
+        expect(ctrl.tasks.single.title, 'Finalize Flutter audio player UI');
+        expect(ctrl.detail?.counts.tasks, 2);
+        expect(ctrl.notes.single.content, 'Agreed to launch V1 on December 28.');
+        expect(ctrl.nextMeeting?.title, 'V1 Launch Readiness Review');
+        // Transcript must stay untouched in original Khmer
+        expect(ctrl.transcripts.single.content, 'សួស្តីអ្នកទាំងអស់គ្នា');
+
+        // Toggling task completion in "all" view preserves translated English title
+        await ctrl.setTaskFilter(MeetingTaskFilter.all);
+        expect(lastTaskListContentLang, 'EN');
+        await ctrl.translateToLanguage('EN', forceRefresh: true);
+        await ctrl.toggleTaskCompletion(ctrl.tasks.first);
+        expect(ctrl.tasks.first.isCompleted, isTrue);
+        expect(ctrl.tasks.first.title, 'Finalize Flutter audio player UI');
+
+        // Exporting note sends content_language: 'EN' and parses exported_language
+        final exported = await ctrl.exportNoteToKhemra(401);
+        expect(lastExportContentLang, 'EN');
+        expect(exported?.exportedLanguage, 'EN');
+
+        // Refreshing notes, next meeting, and playback URL preserves content_language=EN
+        await ctrl.loadNotes();
+        await ctrl.loadNextMeeting();
+        await ctrl.refreshPlaybackUrl();
+        expect(lastNoteListContentLang, 'EN');
+        expect(lastNextMeetingContentLang, 'EN');
+        expect(lastDetailContentLang, 'EN');
+
+        ctrl.dispose();
+      },
+    );
+
+    test('Parses AIGW402 quota and AIGW429 rate-limit translation errors', () async {
+      var callCount = 0;
+      final mockClient = MockClient((req) async {
+        if (req.url.path == '/api/v19/public/meeting/translate') {
+          callCount++;
+          if (callCount == 1) {
+            return _jsonRes({
+              'errors': {
+                'devcode': 'AIGW402',
+                'text': 'Quota exceeded',
+              },
+            }, 402);
+          }
+          return _jsonRes({
+            'errors': {
+              'devcode': 'AIGW429',
+              'text': 'Too many requests',
+            },
+          }, 429);
+        }
+        return http.Response('Not found', 404);
+      });
+
+      final api = KhemraApiClient(
+        storage: storage,
+        debugLog: debugLog,
+        httpClient: mockClient,
+      );
+
+      await expectLater(
+        () => api.translateMeeting(meetingId: 15, targetLanguage: 'ZH'),
+        throwsA(
+          isA<ApiException>().having(
+            (e) => e.isAiGatewayQuotaExceeded,
+            'isAiGatewayQuotaExceeded',
+            isTrue,
+          ),
+        ),
+      );
+
+      await expectLater(
+        () => api.translateMeeting(meetingId: 15, targetLanguage: 'ZH'),
+        throwsA(
+          isA<ApiException>().having(
+            (e) => e.isAiGatewayRateLimited,
+            'isAiGatewayRateLimited',
+            isTrue,
+          ),
+        ),
+      );
+    });
   });
 }

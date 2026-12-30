@@ -42,6 +42,12 @@ class ApiException implements Exception {
   bool get isNotFound =>
       statusCode == 404 || devcode == 'NOTFOUND404';
 
+  bool get isAiGatewayQuotaExceeded =>
+      statusCode == 402 || devcode == 'AIGW402';
+
+  bool get isAiGatewayRateLimited =>
+      statusCode == 429 || devcode == 'AIGW429';
+
   bool get isAiGatewayError =>
       statusCode == 502 || devcode == 'AIGW502';
 

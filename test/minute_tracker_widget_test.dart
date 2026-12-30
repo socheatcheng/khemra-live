@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -543,6 +544,360 @@ void main() {
       await tester.pageBack();
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
+
+      auth.dispose();
+      minuteCtrl.dispose();
+    },
+  );
+
+  testWidgets(
+    'MeetingDetailScreen on-screen Minutes Language switcher translates uncached ZH with spinner and keeps transcript original',
+    (tester) async {
+      tester.view.physicalSize = const Size(420, 860);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      SharedPreferences.setMockInitialValues({
+        'api_base_url': 'http://127.0.0.1:8000',
+        'access_token': 'acc-minute',
+        'refresh_token': 'ref-minute',
+        'language_code': 'EN',
+      });
+      final prefs = await SharedPreferences.getInstance();
+      final storage = StorageService(prefs);
+      final debugLog = DebugLogStore();
+
+      final zhCompleter = Completer<http.Response>();
+      String? exportedLang;
+
+      final mockClient = MockClient((req) async {
+        switch ('${req.method} ${req.url.path}') {
+          case 'GET /api/v19/public/meeting-status/get-list':
+          case 'GET /api/v19/public/ai-processing-job-status/get-list':
+            return _utf8Json({
+              'messages': {
+                'devcode': 'MT200',
+                'text': 'Success',
+                'data': {'results': []},
+              },
+            });
+          case 'GET /api/v19/public/meeting/get-list':
+            return _utf8Json({
+              'data': {
+                'next': null,
+                'previous': null,
+                'count': 1,
+                'results': [
+                  {
+                    'id': 15,
+                    'title': 'Weekly Product Sync',
+                    'summary': 'សេចក្ដីសង្ខេបដើមជាភាសាខ្មែរ',
+                    'audio_file_path': 'meeting/audio_file/42/8a9f.m4a',
+                    'audio_mime_type': 'audio/mp4',
+                    'audio_file_size_bytes': 12450000,
+                    'duration_seconds': 1820,
+                    'meeting_status_ref': {'id': 4, 'code': 'COMPLETED'},
+                    'meeting_status': {
+                      'id': 4,
+                      'name': 'Completed',
+                      'language_code': 'EN',
+                    },
+                    'task_count': 1,
+                    'note_count': 1,
+                    'created_at': '2026-12-17T09:00:00',
+                  },
+                ],
+              },
+            });
+          case 'GET /api/v19/public/meeting/get-detail':
+            return _utf8Json({
+              'messages': {
+                'devcode': 'MT200',
+                'text': 'Success',
+                'data': {
+                  'id': 15,
+                  'created_by_id': 42,
+                  'title': 'Weekly Product Sync',
+                  'summary': 'សេចក្ដីសង្ខេបដើមជាភាសាខ្មែរ',
+                  'audio_file_path': 'meeting/audio_file/42/8a9f.m4a',
+                  'audio_playback_url':
+                      'https://bucket.s3.amazonaws.com/audio.m4a',
+                  'audio_mime_type': 'audio/mp4',
+                  'audio_file_size_bytes': 12450000,
+                  'duration_seconds': 1820,
+                  'waveform_peaks': [15, 40, 75, 50],
+                  'meeting_status_ref': {'id': 4, 'code': 'COMPLETED'},
+                  'meeting_status': {
+                    'id': 4,
+                    'name': 'Completed',
+                    'language_code': 'EN',
+                  },
+                  'speakers': [],
+                  'counts': {
+                    'transcript_segments': 1,
+                    'tasks': 1,
+                    'notes': 1,
+                    'has_next_meeting': true,
+                  },
+                  'language_info': {
+                    'default_language': 'KH',
+                    'active_language': 'KH',
+                    'is_translated': false,
+                    'detected_languages': ['KH', 'EN'],
+                    'cached_languages': ['KH', 'EN'],
+                    'supported_languages': ['KH', 'EN', 'ZH'],
+                  },
+                },
+              },
+            });
+          case 'GET /api/v19/public/meeting/transcript/get-list':
+            return _utf8Json({
+              'data': {
+                'count': 1,
+                'next': null,
+                'previous': null,
+                'results': [
+                  {
+                    'id': 501,
+                    'meeting_id': 15,
+                    'start_time_ms': 0,
+                    'end_time_ms': 4000,
+                    'content': 'សួស្តីអ្នកទាំងអស់គ្នា deadline Dec 28',
+                    'sequence_order': 1,
+                  },
+                ],
+              },
+            });
+          case 'GET /api/v19/public/meeting/task/get-list':
+            return _utf8Json({
+              'messages': {
+                'devcode': 'MT200',
+                'text': 'Success',
+                'data': {
+                  'results': [
+                    {
+                      'id': 301,
+                      'meeting_id': 15,
+                      'title': 'បញ្ចប់ Flutter UI',
+                      'is_completed': false,
+                      'sort_order': 0,
+                    },
+                  ],
+                },
+              },
+            });
+          case 'GET /api/v19/public/meeting/note/get-list':
+            return _utf8Json({
+              'messages': {
+                'devcode': 'MT200',
+                'text': 'Success',
+                'data': {
+                  'results': [
+                    {
+                      'id': 401,
+                      'meeting_id': 15,
+                      'content': 'យល់ព្រមដាក់ដំណើរការ V1',
+                      'sort_order': 0,
+                      'is_exported_to_khemra_notes': false,
+                    },
+                  ],
+                },
+              },
+            });
+          case 'GET /api/v19/public/meeting/next-meeting/get-detail':
+            return _utf8Json({
+              'messages': {
+                'devcode': 'MT200',
+                'text': 'Success',
+                'data': {
+                  'id': 21,
+                  'meeting_id': 15,
+                  'title': 'ពិនិត្យការត្រៀម V1',
+                  'location': 'Google Meet',
+                  'agenda': ['បង្ហាញ UI'],
+                },
+              },
+            });
+          case 'POST /api/v19/public/meeting/translate':
+            final body = jsonDecode(req.body) as Map<String, dynamic>;
+            if (body['target_language'] == 'ZH') {
+              return zhCompleter.future;
+            }
+            return _utf8Json({
+              'messages': {
+                'devcode': 'MT200',
+                'text': 'Success',
+                'data': {
+                  'meeting_id': 15,
+                  'cached': true,
+                  'language_info': {
+                    'default_language': 'KH',
+                    'active_language': 'EN',
+                    'is_translated': true,
+                    'detected_languages': ['KH', 'EN'],
+                    'cached_languages': ['KH', 'EN', 'ZH'],
+                    'supported_languages': ['KH', 'EN', 'ZH'],
+                  },
+                  'summary': 'English executive summary.',
+                  'tasks': [
+                    {
+                      'id': 301,
+                      'meeting_id': 15,
+                      'title': 'Finalize Flutter UI',
+                      'is_completed': false,
+                      'sort_order': 0,
+                    },
+                  ],
+                  'notes': [
+                    {
+                      'id': 401,
+                      'meeting_id': 15,
+                      'content': 'Agreed to launch V1.',
+                      'sort_order': 0,
+                      'is_exported_to_khemra_notes': false,
+                    },
+                  ],
+                  'next_meeting': {
+                    'id': 21,
+                    'meeting_id': 15,
+                    'title': 'V1 Launch Review',
+                    'location': 'Google Meet',
+                    'agenda': ['Demo UI'],
+                  },
+                },
+              },
+            });
+          case 'POST /api/v19/public/meeting/note/export-to-khemra':
+            final body = jsonDecode(req.body) as Map<String, dynamic>;
+            exportedLang = body['content_language']?.toString();
+            return _utf8Json({
+              'messages': {
+                'devcode': 'MT201',
+                'text': 'Exported',
+                'data': {
+                  'note_id': 401,
+                  'khemra_note_id': 9001,
+                  'is_exported_to_khemra_notes': true,
+                  'exported_language': exportedLang ?? 'KH',
+                },
+              },
+            }, 201);
+          default:
+            return http.Response('{}', 200);
+        }
+      });
+
+      final api = KhemraApiClient(
+        storage: storage,
+        debugLog: debugLog,
+        httpClient: mockClient,
+      );
+      final auth = AuthController(storage: storage, api: api, debugLog: debugLog);
+      final minuteCtrl = MinuteTrackerController(api: api, debugLog: debugLog);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: KhemraTheme.build(),
+          home: MinuteTrackerScreen(
+            authController: auth,
+            minuteController: minuteCtrl,
+            debugLog: debugLog,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Weekly Product Sync'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Minutes Language'), findsOneWidget);
+      expect(find.text('Spoken: KH, EN'), findsOneWidget);
+      expect(find.text('សេចក្ដីសង្ខេបដើមជាភាសាខ្មែរ'), findsOneWidget);
+
+      // Tap uncached ZH -> shows translating spinner + status copy
+      await tester.tap(find.text('ZH 中文'));
+      await tester.pump();
+      expect(
+        find.text('Translating minutes to Chinese (ZH)…'),
+        findsOneWidget,
+      );
+
+      // Complete ZH translation
+      zhCompleter.complete(
+        _utf8Json({
+          'messages': {
+            'devcode': 'MT200',
+            'text': 'Success',
+            'data': {
+              'meeting_id': 15,
+              'cached': false,
+              'language_info': {
+                'default_language': 'KH',
+                'active_language': 'ZH',
+                'is_translated': true,
+                'detected_languages': ['KH', 'EN'],
+                'cached_languages': ['KH', 'EN', 'ZH'],
+                'supported_languages': ['KH', 'EN', 'ZH'],
+              },
+              'summary': '中文会议摘要',
+              'tasks': [
+                {
+                  'id': 301,
+                  'meeting_id': 15,
+                  'title': '完成 Flutter 界面',
+                  'is_completed': false,
+                  'sort_order': 0,
+                },
+              ],
+              'notes': [
+                {
+                  'id': 401,
+                  'meeting_id': 15,
+                  'content': '同意上线 V1 版本。',
+                  'sort_order': 0,
+                  'is_exported_to_khemra_notes': false,
+                },
+              ],
+              'next_meeting': {
+                'id': 21,
+                'meeting_id': 15,
+                'title': 'V1 发布评审会',
+                'location': 'Google Meet',
+                'agenda': ['演示界面'],
+              },
+            },
+          },
+        }),
+      );
+      await tester.pumpAndSettle();
+
+      // Summary updated to ZH, transcript stays original KH
+      expect(find.text('中文会议摘要'), findsOneWidget);
+      expect(find.text('Translated'), findsOneWidget);
+      expect(find.text('សួស្តីអ្នកទាំងអស់គ្នា deadline Dec 28'), findsOneWidget);
+      expect(
+        find.text('Transcript remains in original spoken languages (KH, EN).'),
+        findsOneWidget,
+      );
+
+      // Tasks tab shows ZH task
+      await tester.tap(find.text('Tasks (1)'));
+      await tester.pumpAndSettle();
+      expect(find.text('完成 Flutter 界面'), findsOneWidget);
+
+      // Switch to cached EN (instant) and export note with content_language: EN
+      await tester.tap(find.text('EN'));
+      await tester.pumpAndSettle();
+      expect(find.text('English executive summary.'), findsOneWidget);
+      expect(find.text('Finalize Flutter UI'), findsOneWidget);
+
+      await tester.tap(find.text('Notes (1)'));
+      await tester.pumpAndSettle();
+      expect(find.text('Agreed to launch V1.'), findsOneWidget);
+      await tester.tap(find.text('Export to Khemra Notes (EN)'));
+      await tester.pumpAndSettle();
+      expect(exportedLang, 'EN');
 
       auth.dispose();
       minuteCtrl.dispose();
